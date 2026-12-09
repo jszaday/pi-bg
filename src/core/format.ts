@@ -460,8 +460,17 @@ export function failure(code: FailureCode, ctx: Record<string, string | number>)
       return `pid ${v(ctx, "pid")} was not reported as outliving ${v(ctx, "id")} (reported: ${v(ctx, "reported")}). Action: call bg_adopt with the id of the task whose report listed the pid, and a pid from that report; bg_status with that id shows it.`;
     case "adopt_already":
       return `pid ${v(ctx, "pid")} is already adopted${ctx.by === undefined ? "" : ` as ${v(ctx, "by")}`}. Action: use bg_status${ctx.by === undefined ? "" : ` with id ${v(ctx, "by")}`} to see it, or bg_kill to stop it.`;
-    case "adopt_window_closed":
-      return `The adoption window for pid ${v(ctx, "pid")} of ${v(ctx, "id")} has closed (it lasts until the end of the agent's next turn after the report). ${v(ctx, "policy") === "stop" ? "The leftovers setting is stop, so the process was stopped." : "It was left running (leftovers is report)."} Action: ${v(ctx, "policy") === "stop" ? "start the command again and adopt it sooner, or set leftovers to report" : "stop it with kill <pid>, or start it again as a background task"}.`;
+    case "adopt_window_closed": {
+      // how: "stopped" (the stop policy acted), "unshown" (policy stop, but the report never reached the agent, so nothing was stopped), "running" (policy report)
+      const how = v(ctx, "how");
+      const state =
+        how === "stopped"
+          ? "The leftovers setting is stop and the report had reached the agent, so the process was stopped."
+          : how === "unshown"
+            ? "The leftovers setting is stop, but the report had not reached the agent when the window closed, so nothing was stopped and the process may still be running."
+            : "It was left running (leftovers is report).";
+      return `The adoption window for pid ${v(ctx, "pid")} of ${v(ctx, "id")} has closed (it lasts until the end of the agent's next turn after the report, or 60 s when the report did not reach the agent). ${state} Action: ${how === "stopped" ? "start the command again and adopt it sooner, or set leftovers to report" : "stop it with kill <pid>, or start it again as a background task"}.`;
+    }
     case "adopt_gone":
       return `pid ${v(ctx, "pid")} of ${v(ctx, "id")} has already exited, so there is nothing to adopt. Action: none needed; bg_status with id ${v(ctx, "id")} shows the task.`;
     case "adopt_reused":

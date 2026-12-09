@@ -54,7 +54,7 @@ const FAILURE_CTX = {
   adopt_unavailable: { id: "bg1" },
   adopt_unknown_pid: { id: "bg1", pid: 42, reported: "43" },
   adopt_already: { pid: 42, by: "bg2" },
-  adopt_window_closed: { id: "bg1", pid: 42, policy: "report" },
+  adopt_window_closed: { id: "bg1", pid: 42, how: "running" },
   adopt_gone: { id: "bg1", pid: 42 },
   adopt_reused: { id: "bg1", pid: 42 },
   adopt_unverifiable: { id: "bg1", pid: 42 },

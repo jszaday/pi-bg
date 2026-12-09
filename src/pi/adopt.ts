@@ -22,6 +22,8 @@ const defaultSignal = (pid: number, signal: NodeJS.Signals): void => {
 const signalOf = (s: Services) => s.signalPid ?? defaultSignal;
 
 const windows = new WeakMap<Services, AdoptionWindows>();
+/** pids the stop policy took at a window close, per task: tells a late bg_adopt whether the process was really stopped. */
+const stopTaken = new WeakMap<Services, Set<string>>();
 
 /** The adoption windows of this service set; the close handler applies the `leftovers` setting. */
 export function windowsFor(s: Services): AdoptionWindows {
@@ -29,7 +31,12 @@ export function windowsFor(s: Services): AdoptionWindows {
   if (have) return have;
   const w = new AdoptionWindows(s.clock, (taskId, unclaimed, reported) => {
     // A leftover whose pid was never shown to the agent is never stopped: it had no chance to adopt it.
-    if (reported && s.config().leftovers === "stop") void stopUnclaimed(s, taskId, unclaimed);
+    if (reported && s.config().leftovers === "stop") {
+      const taken = stopTaken.get(s) ?? new Set<string>();
+      stopTaken.set(s, taken);
+      for (const l of unclaimed) taken.add(`${taskId}:${l.pid}`);
+      void stopUnclaimed(s, taskId, unclaimed);
+    }
   });
   windows.set(s, w);
   return w;
@@ -80,7 +87,7 @@ export function installAdoptionHooks(pi: ExtensionAPI, s: Services): void {
 
 /**
  * Handle of an adopted process. pi-bg is not its parent, so there is no exit code: `exited` resolves with `{ code: null, signal: null }` once the pid is gone or
- * its start time changed. Every signal is sent only after re-reading the process, so a reused pid is never hit, including from the synchronous shutdown path.
+ * its start time changed. Every signal is sent only after re-reading the process, so a reused pid is not hit except in the race between that read and the signal, including from the synchronous shutdown path.
  */
 export function createAdoptedHandle(s: Services, pid: number, start: string): ProcessHandle {
   const identify = s.identify!;
@@ -165,7 +172,7 @@ export function adoptLeftover(s: Services, id: TaskId, pid: number): AdoptResult
   const claim = w.claim(id, pid);
   if (!claim.ok) {
     if (claim.reason === "already_adopted") return refuse(failure("adopt_already", { pid, ...(claim.by !== undefined && { by: claim.by }) }));
-    if (claim.reason === "window_closed") return refuse(failure("adopt_window_closed", { id, pid, policy: s.config().leftovers }));
+    if (claim.reason === "window_closed") return refuse(failure("adopt_window_closed", { id, pid, how: stopTaken.get(s)?.has(`${id}:${pid}`) ? "stopped" : s.config().leftovers === "stop" ? "unshown" : "running" }));
     const reported = (orig.leftovers ?? []).map((l) => l.pid).join(", ") || "none";
     return refuse(failure("adopt_unknown_pid", { id, pid, reported }));
   }
