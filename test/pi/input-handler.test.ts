@@ -66,7 +66,7 @@ describe("input handler", () => {
       expect((await wait()).reason).toBe("user_message"); // same tool batch
       await pi.emit("turn_start", { type: "turn_start" });
       const p = wait();
-      expect(h.clock.pending()).toBe(1);
+      expect(h.clock.pending()).toBe(2); // timeout + pending-message poll
       h.clock.advance(60_000);
       expect((await p).reason).toBe("timeout");
     });
@@ -76,7 +76,43 @@ describe("input handler", () => {
       await fire(pi, undefined);
       await fire(pi, "steer", "extension");
       const p = wait();
-      expect(h.clock.pending()).toBe(1);
+      expect(h.clock.pending()).toBe(2); // timeout + pending-message poll
+      h.clock.advance(60_000);
+      expect((await p).reason).toBe("timeout");
+    });
+  });
+
+  describe("pi-bg:wake channel", () => {
+    function setup() {
+      const h = w8Services();
+      const t = w8Task(h);
+      const pi = new FakePi();
+      installInputHandler(pi.asExtensionAPI(), h.s);
+      const wait = () => h.s.waits.wait({ ids: [t.id], mode: "any", timeoutMs: 60_000 }, undefined);
+      return { h, pi, wait };
+    }
+
+    it("releases an active wait with user_message", async () => {
+      const { pi, wait } = setup();
+      const p = wait();
+      pi.events.emit("pi-bg:wake", { v: 1, source: "pelegate", reason: "steer" });
+      expect((await p).reason).toBe("user_message");
+    });
+
+    it("is remembered when no wait is active, and cleared at turn_start", async () => {
+      const { h, pi, wait } = setup();
+      pi.events.emit("pi-bg:wake", { v: 1 });
+      expect((await wait()).reason).toBe("user_message");
+      await pi.emit("turn_start", { type: "turn_start" });
+      const p = wait();
+      h.clock.advance(60_000);
+      expect((await p).reason).toBe("timeout");
+    });
+
+    it("ignores unknown v and malformed payloads without throwing (negative control)", async () => {
+      const { h, pi, wait } = setup();
+      const p = wait();
+      for (const bad of [{ v: 2 }, {}, null, undefined, "x", 1]) expect(() => pi.events.emit("pi-bg:wake", bad)).not.toThrow();
       h.clock.advance(60_000);
       expect((await p).reason).toBe("timeout");
     });
