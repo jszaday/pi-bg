@@ -505,6 +505,29 @@ describe("review findings (Greptile round 2)", () => {
     expect((r.structuredContent as { killed: string[]; failed: unknown[] })).toMatchObject({ killed: ["bg2"], failed: [] });
   });
 
+  it("after a failed kill attempt the identity poll returns to the normal interval (no fast polling forever)", async () => {
+    const e = await setup([left(7)]);
+    e.h.config.kill.termGraceMs = 100; // fast interval 25 ms
+    let reads = 0;
+    const base = e.h.s.identify!;
+    e.h.s.identify = (pid, start) => (reads++, base(pid, start));
+    await e.adopt(7);
+    e.procs.signalError = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    const p = e.h.pi.callTool("bg_kill", { id: "bg2" });
+    await e.h.flush();
+    for (let t = 0; t < 400; t += 10) {
+      e.h.clock.advance(10);
+      await e.h.flush();
+    }
+    await p;
+    const before = reads;
+    for (let t = 0; t < 5000; t += 10) { // long after the kill attempt: about 10 normal 500 ms reads, not 200 fast ones
+      e.h.clock.advance(10);
+      await e.h.flush();
+    }
+    expect(reads - before).toBeLessThanOrEqual(15);
+  });
+
   it("bg_output returns the original log's last line even without a newline (the log is complete)", async () => {
     const h = makeHarness();
     const procs = new FakeProcTable().add(7, "s7");
