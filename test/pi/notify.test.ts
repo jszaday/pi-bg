@@ -70,23 +70,34 @@ describe("notification sink options per mode", () => {
 });
 
 describe("leftover report delivery (#46)", () => {
-  const item = (id: string, leftovers?: unknown[]) => ({ task: { id, ...(leftovers && { leftovers }) } as never, tail: [] });
+  const item = (id: string, leftovers?: unknown[]) => ({ task: { id, ...(leftovers && { leftovers }) } as { id: string; leftovers?: unknown[] }, tail: [] as string[] });
   const leftover = { pid: 7, start: "s", pgid: 1, kind: "group", command: "sleep 9" };
-
-  it("reports the task id when the delivered notification carried leftovers, and only then", () => {
-    const pi = new FakePi();
+  const delivered = (items: ReturnType<typeof item>[]) => ({ type: "message_end", message: { role: "custom", customType: NOTIFICATION_TYPE, details: { taskIds: items.map((i) => i.task.id), batch: { items, redelivery: false } } } });
+  const wiredDelivery = () => {
+    const { pi, h } = wired({});
     const seen: string[] = [];
-    const sink = createNotificationSink(pi.asExtensionAPI(), undefined, (id) => seen.push(id));
-    sink.send({ items: [item("bg1", [leftover]), item("bg2"), item("bg3", [])], redelivery: false }, { deliverAs: "steer", triggerTurn: true });
+    installNotifyHandlers(pi.asExtensionAPI(), h.notify, (id) => seen.push(id));
+    return { pi, seen };
+  };
+
+  it("a queued send is not a delivery: sendMessage alone reports nothing (a followUp or nextTurn message may wait for later turns)", () => {
+    const pi = new FakePi();
+    const sink = createNotificationSink(pi.asExtensionAPI());
+    sink.send({ items: [item("bg1", [leftover]) as never], redelivery: false }, { deliverAs: "followUp", triggerTurn: false });
+    expect(pi.messages).toHaveLength(1); // sent, still queued: no hook has been told anything
+  });
+
+  it("the message entering the agent's context (message_end) reports the tasks whose leftovers it carried, and only those", async () => {
+    const { pi, seen } = wiredDelivery();
+    await pi.emit("message_end", delivered([item("bg1", [leftover]), item("bg2"), item("bg3", [])]));
     expect(seen).toEqual(["bg1"]);
   });
 
-  it("a failed send did not show the agent anything: nothing is reported", () => {
-    const pi = new FakePi();
-    pi.sendMessage = () => { throw new Error("stale"); };
-    const seen: string[] = [];
-    const sink = createNotificationSink(pi.asExtensionAPI(), () => undefined, (id) => seen.push(id));
-    sink.send({ items: [item("bg1", [leftover])], redelivery: false }, { deliverAs: "steer", triggerTurn: true });
+  it("negative control: another custom message type reports nothing", async () => {
+    const { pi, seen } = wiredDelivery();
+    const m = delivered([item("bg1", [leftover])]);
+    (m.message as { customType: string }).customType = "other";
+    await pi.emit("message_end", m);
     expect(seen).toEqual([]);
   });
 });

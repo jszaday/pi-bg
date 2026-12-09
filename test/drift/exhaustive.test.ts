@@ -49,6 +49,7 @@ const FAILURE_CTX = {
   config_bad_json: { file: "/h/pi-bg.json", error: "Unexpected token" },
   log_cleanup_failed: { error: "EPERM" },
   process_scan_failed: { cause: "ps failed" },
+  signal_failed: { pid: 42, error: "EPERM: operation not permitted" },
   kill_unverifiable: { id: "bg2", pid: 42 },
   adopt_no_output: { id: "bg2" },
   adopt_unavailable: { id: "bg1" },

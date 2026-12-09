@@ -9,6 +9,8 @@ export class FakeProcTable {
   readonly signals: { pid: number; signal: string }[] = [];
   /** When set, every identity read answers `unknown` (unreadable process table). */
   unreadable = false;
+  /** When set, signalling throws this error (for example EPERM) and the process keeps running. */
+  signalError: Error | undefined;
 
   add(pid: number, start: string, opts: { ignoresTerm?: boolean } = {}): this {
     this.procs.set(pid, start);
@@ -37,6 +39,7 @@ export class FakeProcTable {
   };
 
   readonly signalPid = (pid: number, signal: NodeJS.Signals): void => {
+    if (this.signalError) throw this.signalError;
     this.signals.push({ pid, signal });
     if (!this.procs.has(pid)) return;
     if (signal === "SIGKILL" || (signal === "SIGTERM" && !this.ignoresTerm.has(pid))) this.procs.delete(pid);

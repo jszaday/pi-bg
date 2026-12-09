@@ -102,7 +102,7 @@ export default function piBg(pi: ExtensionAPI): void {
     clock,
     config: notifyConfig,
     registry,
-    sink: createNotificationSink(pi, (e) => s.ui.notify(failure("notify_failed", { error: (e as Error).message }), "warning"), (id) => reportDelivered(s, id)),
+    sink: createNotificationSink(pi, (e) => s.ui.notify(failure("notify_failed", { error: (e as Error).message }), "warning")),
     summarize: (t) => {
       const tail = tailOf(t.id, NOTIFICATION_TAIL_LINES);
       return { task: registry.summarize(t, tail), tail };
@@ -180,7 +180,7 @@ export default function piBg(pi: ExtensionAPI): void {
   registerNotificationRenderer(pi);
   registerMonitorRenderer(pi);
   installInputHandler(pi, s);
-  installNotifyHandlers(pi, notify);
+  installNotifyHandlers(pi, notify, (id) => reportDelivered(s, id));
   installAdoptionHooks(pi, s);
   const lifecycle = installLifecycle(pi, s, {
     reseed,

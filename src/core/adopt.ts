@@ -133,26 +133,34 @@ export class AdoptionWindows {
   }
 }
 
-export type StopOutcome = "stopped" | "killed" | "already_gone" | "reused" | "unverified";
+export type StopOutcome = "stopped" | "killed" | "already_gone" | "reused" | "unverified" | "failed";
 
 export interface StopDeps {
   clock: Clock;
   /** Re-reads the process; null-safe through `Identity`. */
   identify(pid: number, start: string): Identity;
+  /** Throws when the process could not be signalled for a reason other than having exited (for example EPERM). */
   signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
+  /** Receives that error; the outcome is then `failed`. */
+  onSignalError?(pid: number, e: unknown): void;
   graceMs: number;
 }
 
 /**
  * The `stop` policy for one leftover: TERM, wait `graceMs`, KILL; before each signal the process is re-read and must still match (pid and start time), so a
- * a reused pid is not hit unless it is reassigned between the read and the signal (adjacent synchronous calls; Node has no pidfd to close that gap). `stopped`: gone after TERM; `killed`: needed KILL; `unverified`: the table could not be read, nothing was sent.
+ * a reused pid is not hit unless it is reassigned between the read and the signal (adjacent synchronous calls; Node has no pidfd to close that gap). `stopped`: gone after TERM; `killed`: needed KILL; `unverified`: the table could not be read, nothing was sent; `failed`: the OS refused a signal.
  */
 export async function stopLeftover(d: StopDeps, l: Leftover): Promise<StopOutcome> {
   const first = d.identify(l.pid, l.start);
   if (first === "gone") return "already_gone";
   if (first === "reused") return "reused";
   if (first === "unknown") return "unverified";
-  d.signal(l.pid, "SIGTERM");
+  try {
+    d.signal(l.pid, "SIGTERM");
+  } catch (e) {
+    d.onSignalError?.(l.pid, e);
+    return "failed";
+  }
   await new Promise<void>((resolve) => {
     const h = d.clock.setTimeout(resolve, d.graceMs);
     (h as { unref?: () => void } | undefined)?.unref?.();
@@ -160,6 +168,11 @@ export async function stopLeftover(d: StopDeps, l: Leftover): Promise<StopOutcom
   const second = d.identify(l.pid, l.start);
   if (second === "gone" || second === "reused") return "stopped"; // reused: ours exited meanwhile, and the pid is somebody else's now
   if (second === "unknown") return "unverified";
-  d.signal(l.pid, "SIGKILL");
+  try {
+    d.signal(l.pid, "SIGKILL");
+  } catch (e) {
+    d.onSignalError?.(l.pid, e);
+    return "failed";
+  }
   return "killed";
 }

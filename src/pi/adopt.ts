@@ -11,11 +11,12 @@ import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
 /** How often an adopted task's pid and start time are re-read to notice its exit. A read is one small `/proc` file (one `ps` call elsewhere). */
 export const ADOPT_POLL_MS = 500;
 
+/** Sends the signal; a process that exited between the identity check and the signal is not an error, anything else (EPERM) is. */
 const defaultSignal = (pid: number, signal: NodeJS.Signals): void => {
   try {
     process.kill(pid, signal);
-  } catch {
-    /* exited between the identity check and the signal */
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
   }
 };
 
@@ -54,10 +55,16 @@ export function openLeftoverWindow(s: Services, task: Task): void {
 async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[]): Promise<void> {
   const identify = s.identify;
   if (!identify) return;
-  const deps = { clock: s.clock, identify, signal: signalOf(s), graceMs: s.config().kill.termGraceMs };
+  const deps = {
+    clock: s.clock,
+    identify,
+    signal: signalOf(s),
+    graceMs: s.config().kill.termGraceMs,
+    onSignalError: (pid: number, e: unknown) => s.ui.notify(failure("signal_failed", { pid, error: e instanceof Error ? e.message : String(e) }), "warning"),
+  };
   try {
     const outcomes = await Promise.all(unclaimed.map(async (l) => [l, await stopLeftover(deps, l)] as const));
-    const done = outcomes.filter(([, o]) => o === "stopped" || o === "killed");
+    const done = outcomes.filter(([, o]) => o === "stopped" || o === "killed"); // "failed" was reported by onSignalError and is not a stop
     if (done.length > 0) s.ui.notify(leftoversStoppedText(taskId, done.map(([l, o]) => ({ pid: l.pid, outcome: o as "stopped" | "killed" }))), "info");
     for (const [l, o] of outcomes as (readonly [Leftover, StopOutcome])[]) {
       if (o === "unverified") s.ui.notify(failure("leftover_unverified", { id: taskId, pid: l.pid }), "warning");
@@ -118,7 +125,8 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
   const interval = (): number => (fast ? ADOPT_POLL_MS : (s.identifyPollMs ?? ADOPT_POLL_MS));
   const poll = (): void => {
     pollTimer = undefined;
-    if (!stillSame()) return;
+    stillSame();
+    if (done) return; // gone or reused ends it; an unreadable table (unknown) keeps polling, so the exit is still noticed once reads recover
     pollTimer = s.clock.setTimeout(poll, interval());
     unref(pollTimer);
   };
@@ -139,17 +147,25 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
     kill(sig) {
       if (!stillSame()) return;
       speedUp();
+      const send = (sg: NodeJS.Signals): void => {
+        try {
+          signal(pid, sg);
+        } catch (e) {
+          // EPERM and the like: the process was not signalled. Say so now; bg_kill then reports that it did not exit.
+          s.ui.notify(failure("signal_failed", { pid, error: e instanceof Error ? e.message : String(e) }), "warning");
+        }
+      };
       if (sig === "kill") {
         if (killTimer !== undefined) s.clock.clearTimeout(killTimer);
         killTimer = undefined;
-        signal(pid, "SIGKILL");
+        send("SIGKILL");
         return;
       }
       if (killTimer !== undefined) return; // a signal was sent and the escalation is pending: idempotent
-      signal(pid, `SIG${sig.toUpperCase()}` as NodeJS.Signals);
+      send(`SIG${sig.toUpperCase()}` as NodeJS.Signals);
       killTimer = s.clock.setTimeout(() => {
         killTimer = undefined;
-        if (stillSame()) signal(pid, "SIGKILL");
+        if (stillSame()) send("SIGKILL");
       }, s.config().kill.termGraceMs);
       unref(killTimer);
     },
