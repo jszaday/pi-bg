@@ -18,10 +18,21 @@ describe("contract v1 mapping", () => {
     expect(snapshotOf(t)).toEqual({ id: "bg2", command: "make all", state: "killed", startedAt: 1000, endedAt: 2000, exitCode: null, signal: "SIGTERM", description: "build" });
   });
 
-  it("negative control: a snapshot with a renamed field does not match the contract shape", () => {
-    const wrong = { ...snapshotOf(fg()), started_at: 1000 } as Record<string, unknown>;
-    delete wrong.startedAt;
-    expect(wrong).not.toEqual(snapshotOf(fg()));
+  it("snapshot key set is exactly the contract's (a renamed or added field fails)", () => {
+    const CONTRACT_KEYS = ["command", "description", "endedAt", "exitCode", "id", "signal", "startedAt", "state"];
+    const full: Task = { ...fg("bg2", { label: "x" }), state: "killed", endedAt: 2, exitCode: null, signal: "SIGTERM" };
+    expect(Object.keys(snapshotOf(full)).sort()).toEqual(CONTRACT_KEYS);
+    const renamed = Object.keys({ ...snapshotOf(full), started_at: 1 }).sort();
+    expect(renamed).not.toEqual(CONTRACT_KEYS); // the check can fail
+  });
+
+  it("published payloads are frozen so a consumer cannot alter shared state", () => {
+    const e = startedEvent(fg());
+    expect(Object.isFrozen(e) && Object.isFrozen(e.task)).toBe(true);
+    expect(() => { (e.task as { command: string }).command = "x"; }).toThrow(TypeError);
+    const q: BgQuery = { v: 1 };
+    answerQuery(q, [fg()]);
+    expect(Object.isFrozen(q.reply) && Object.isFrozen(q.reply?.running) && Object.isFrozen(q.reply?.running[0])).toBe(true);
   });
 
   it("started event for a task created in the background reports state background", () => {

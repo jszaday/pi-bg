@@ -189,9 +189,10 @@ export default function piBg(pi: ExtensionAPI): void {
   });
   s.inactiveReason = lifecycle.inactiveReason;
 
-  // Event bus bridge (DESIGN section 18). Installed now, not at session_start, so a consumer that queries early finds it; a shutdown removes it (a reload re-runs this factory) and a later session_start in the same instance installs it again.
-  const installEvents = () => installTaskEvents(pi, { registry, active: () => config.enabled && lifecycle.inactiveReason() === undefined });
+  // Event bus bridge (DESIGN section 18). The listeners are installed now so adopted tasks' events are not missed, but queries are answered only once session_start has completed (config and ownership known); a shutdown removes the listeners (a reload re-runs this factory) and a later session_start installs them again.
+  let ready = false;
+  const installEvents = () => installTaskEvents(pi, { registry, active: () => ready && config.enabled && lifecycle.inactiveReason() === undefined });
   let uninstallEvents: (() => void) | undefined = installEvents();
-  pi.on("session_start", () => { uninstallEvents ??= installEvents(); });
-  pi.on("session_shutdown", () => { uninstallEvents?.(); uninstallEvents = undefined; });
+  pi.on("session_start", () => { uninstallEvents ??= installEvents(); ready = true; }); // registered after the lifecycle handler, which Pi awaits first
+  pi.on("session_shutdown", () => { ready = false; uninstallEvents?.(); uninstallEvents = undefined; });
 }

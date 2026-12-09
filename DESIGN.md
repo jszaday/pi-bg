@@ -424,6 +424,7 @@ Principle: policy lives in pure modules, tested with a fake clock and fake ports
 | Hard `timeout` on pi-bg's clock | Pi exposes a per-call timer API, or the double clock causes a divergence bug |
 | Kill on every session shutdown | cross-process persistence is wanted (section 17.1) |
 | `bg_monitor` is a separate tool, not a `bash` parameter | users want monitoring from the start of a command: add a `monitor` parameter to `bash` (a parameter cannot attach to a task that is already running) |
+| Events and query on `pi.events` (contract v1, section 18), not an import between extensions | a consumer needs more than running tasks (output, a stop request), or Pi ships a typed cross-extension API |
 | Reaper only with own-spawn | Pi exposes pid or process-group control |
 | POSIX only | a Windows user base appears |
 | Footer Down is captured only when the `TUI` handle shows no overlay and the focused component is the editor (duck-typed on `isShowingAutocomplete`) with no autocomplete menu; empty editor text stands in for exhausted prompt history | Pi exposes a dialog, overlay or focus flag, or the duck-typed editor check fails on a Pi upgrade |
@@ -438,6 +439,8 @@ These are accepted gaps that cannot be closed inside this repository, or are not
 - **Windows is unsupported** (formerly #8). On Windows the extension goes inactive (`unsupported_platform`) and leaves the built-in `bash` unchanged; process groups, the reaper and the shell adapter assume POSIX. The candidate scope, if taken up, is Git Bash only. Not addressed because it cannot be verified without a Windows runner. Reopen when a Windows CI runner exists.
 - **No standalone start tool** (formerly #9). Background starts go through `bash` with `run_in_background`, which needs pi-bg to own `bash`. If another extension owns `bash`, pi-bg cannot start background tasks. Not addressed because no such conflict has been reported. Reopen when a user reports another extension owning `bash`; then register a `bg_start` tool only in that case.
 - **No persistence across resume, `/new`, fork or Pi processes** (formerly #2, option 2). Only `/reload` can keep tasks (`lifecycle.keepOnReload`, section 12); every other session shutdown kills all tasks, and ids in a resumed transcript refer to dead tasks. Not built on purpose: tasks that outlive their Pi process conflict with the no-orphans guarantee (section 12). Reopen when a user needs cross-process persistence, together with a security review of ownership and cleanup of the surviving processes.
+
+Deferred: persistence across resume, `/new`, fork and Pi processes (section 17.1).
 
 ## 18. Events for other extensions (contract v1)
 
@@ -466,9 +469,8 @@ type BgQuery = { v: 1; reply?: { v: 1; running: BgTaskSnapshot[] } };
 
 Rules:
 - `started` fires when a task is created (a task started with `run_in_background` is already `background` and gets no `backgrounded`); `backgrounded` when a foreground task is moved (key, `bg_timeout`, `/bg move`); `ended` once, on reaching a terminal state (`exited`, `killed`, `timed_out`, `spawn_failed`). Output, pid and notification changes are not published.
-- Consumers query lazily (`session_start` or later), never at extension factory time, because extensions load in path order. pi-bg itself registers its query listener in its factory, so a consumer that queries early still finds it.
+- Consumers query lazily (`session_start` or later), never at extension factory time, because extensions load in path order. pi-bg answers only after its own `session_start` has completed (configuration and `bash` ownership are known by then); a query before that, or after `session_shutdown`, gets no reply, which a consumer reads as pi-bg absent.
 - A consumer sees an unknown `v` or unknown `kind` and ignores the message; pi-bg likewise leaves a query with an unknown `v` unanswered.
 - pi-bg never throws from these handlers, and a failing consumer handler does not break pi-bg.
-- With `enabled: false` (`--no-bg`) or inactive (another extension owns `bash`, or Windows), pi-bg does not answer queries, so the caller sees no reply. After `session_shutdown` the listeners are removed (a `/reload` re-runs the factory, which installs them again; with `keepOnReload` the adopted tasks are answered by the new instance).
+- With `enabled: false` (`--no-bg`) or inactive (another extension owns `bash`, or Windows), pi-bg does not answer queries, so the caller sees no reply. After `session_shutdown` the listeners are removed (a `/reload` re-runs the factory, which installs them again; with `keepOnReload` the adopted tasks are answered by the new instance). Events are not delivered across that gap, so an adopted task that ends between the old instance's shutdown and the new one's start publishes no `ended`: a consumer should query again after a reload instead of relying on events alone.
 
-Deferred: persistence across resume, `/new`, fork and Pi processes (section 17.1).
