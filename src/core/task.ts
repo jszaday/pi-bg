@@ -1,7 +1,7 @@
 // Task state machine (DESIGN section 3): a pure reducer from (task, event) to task.
 // Terminal states absorb: no event changes their state. Two kinds of metadata still
-// apply after the end, because they happen after it by design: notify_status and
-// log_degraded.
+// apply after the end, because they happen after it by design: notify_status,
+// log_degraded and leftovers.
 import type { Task, TaskEvent, TaskId, TaskSpec, NotifyStatus } from "../contract.js";
 
 const TERMINAL: ReadonlySet<Task["state"]> = new Set(["exited", "killed", "timed_out", "spawn_failed"]);
@@ -58,6 +58,10 @@ export function reduce(task: Task, ev: TaskEvent): { task: Task; applied: boolea
   if (ev.type === "log_degraded") {
     return task.logDegraded ? NO_CHANGE(task) : { task: { ...task, logDegraded: true }, applied: true };
   }
+  // Leftovers are found after the exit was dispatched (the scan must never delay the state change), so they apply to a terminal task.
+  if (ev.type === "leftovers") {
+    return ev.leftovers.length === 0 ? NO_CHANGE(task) : { task: { ...task, leftovers: ev.leftovers }, applied: true };
+  }
   if (isTerminal(task)) return NO_CHANGE(task);
 
   switch (ev.type) {
@@ -89,7 +93,6 @@ export function reduce(task: Task, ev: TaskEvent): { task: Task; applied: boolea
           endedAt: ev.at,
           exitCode: ev.code,
           signal: ev.signal,
-          ...(ev.leftovers !== undefined && ev.leftovers.length > 0 && { leftovers: ev.leftovers }),
         },
         applied: true,
       };

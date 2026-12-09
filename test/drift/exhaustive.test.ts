@@ -48,6 +48,7 @@ const FAILURE_CTX = {
   config_unreadable: { file: "/h/pi-bg.json", label: "global", error: "EACCES" },
   config_bad_json: { file: "/h/pi-bg.json", error: "Unexpected token" },
   log_cleanup_failed: { error: "EPERM" },
+  process_scan_failed: {},
 } satisfies Record<FailureCode, Record<string, string | number>>;
 
 describe("union exhaustiveness tables", () => {

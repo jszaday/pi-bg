@@ -74,7 +74,8 @@ export type FailureCode =
   | "kill_not_exited"
   | "config_unreadable"
   | "config_bad_json"
-  | "log_cleanup_failed";
+  | "log_cleanup_failed"
+  | "process_scan_failed";
 
 /** Label shown above a redelivered notification in the collapsed renderer. */
 export const REDELIVERY_LABEL = "(sent again)";
@@ -371,6 +372,8 @@ export function notificationText(b: NotificationBatch): string {
 
 export function failure(code: FailureCode, ctx: Record<string, string | number>): string {
   switch (code) {
+    case "process_scan_failed":
+      return "Could not read the process table, so processes that outlive a task are not reported (tasks run and are cleaned up as before). Action: make sure `ps` is installed and on PATH (on Linux /proc must be readable), then restart Pi.";
     case "unknown_id":
       return `No task ${v(ctx, "id")} in this session. Known: ${v(ctx, "known")}. Action: use bg_status with no id to list the tasks, then retry with a listed id.`;
     case "stale_id":

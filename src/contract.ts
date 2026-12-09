@@ -62,9 +62,10 @@ export type TaskEvent =
   | { type: "log_path"; path: string }
   | { type: "kill_requested"; cause: KillCause; at: number }
   | { type: "hard_timeout"; at: number }
-  | { type: "exit"; code: number | null; signal: string | null; at: number; leftovers?: Leftover[] }
+  | { type: "exit"; code: number | null; signal: string | null; at: number }
   | { type: "spawn_failed"; error: string; at: number }
   | { type: "log_degraded"; error: string }
+  | { type: "leftovers"; leftovers: Leftover[] }
   | { type: "notify_status"; status: NotifyStatus };
 
 export interface TaskSummary {

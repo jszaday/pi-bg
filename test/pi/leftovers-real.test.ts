@@ -1,7 +1,7 @@
 // Issue #40: real processes. `sleep & ` stays in the task's group (reported as group); `setsid sleep &` escapes it (reported as escaped
 // because the sampler saw it while the shell ran). Every pid is read back and killed by pid at the end.
 import { afterEach, describe, expect, it } from "vitest";
-import { createOwnSpawnRunner, createProcScan, piShellEnv, resolveShell } from "../../src/adapters/index.js";
+import { createOwnSpawnRunner, createProcScan, pidAlive, piShellEnv, resolveShell } from "../../src/adapters/index.js";
 import type { TaskSpec } from "../../src/contract.js";
 import { startTask } from "../../src/pi/start-task.js";
 import { alive, cleanup, readPid, tmp, waitFor } from "../adapters/helpers.js";
@@ -27,17 +27,18 @@ const spec = (command: string, cwd: string): TaskSpec => ({ command, cwd, hardTi
 describe.skipIf(scan === null)("leftover processes of an exited task (#40)", () => {
   it("reports the & job as group and the setsid process as escaped, and kills nothing", async () => {
     const e = w6bEnv({ runner });
-    const s = { ...e.s, procs: scan };
+    const s = { ...e.s, procs: scan, pidAlive };
     const d = tmp();
     const r = startTask(s, spec(`sleep 300 & echo $! > ${d}/g; setsid sleep 301 & echo $! > ${d}/e; sleep 3`, d));
     if (!r.ok) throw new Error(r.message);
     const g = await readPid(`${d}/g`);
+    pids.push(g);
     const x = await readPid(`${d}/e`);
-    pids.push(g, x);
+    pids.push(x);
     const ticker = setInterval(() => e.clock.advance(2000), 300); // the starter samples on the (fake) clock
     afterTicker = ticker;
     expect(await waitFor(() => e.s.registry.get(r.task.id)?.state === "exited", 8000)).toBe(true);
-    await w6bFlush();
+    expect(await waitFor(() => (e.s.registry.get(r.task.id)?.leftovers?.length ?? 0) > 0, 5000)).toBe(true); // attached after the exit
     const left = e.s.registry.get(r.task.id)!.leftovers ?? [];
     expect(left.find((l) => l.pid === g)).toMatchObject({ kind: "group", pgid: r.handle.pid });
     expect(left.find((l) => l.pid === x)).toMatchObject({ kind: "escaped" });
@@ -51,9 +52,18 @@ describe.skipIf(scan === null)("leftover processes of an exited task (#40)", () 
   it("negative control: a task that leaves nothing reports no leftovers", async () => {
     const e = w6bEnv({ runner });
     const d = tmp();
-    const r = startTask({ ...e.s, procs: scan }, spec("sleep 0.3", d));
+    const r = startTask({ ...e.s, procs: scan, pidAlive }, spec("sleep 0.3", d));
     if (!r.ok) throw new Error(r.message);
     expect(await waitFor(() => e.s.registry.get(r.task.id)?.state === "exited", 5000)).toBe(true);
+    await w6bFlush();
     expect(e.s.registry.get(r.task.id)!.leftovers).toBeUndefined();
   }, 10_000);
+
+  it("Linux: the process table carries kernel start times that are stable between reads", async () => {
+    if (process.platform !== "linux") return;
+    const a = (await scan!())!.find((x) => x.pid === process.pid)!;
+    const b = (await scan!())!.find((x) => x.pid === process.pid)!;
+    expect(a.start).toMatch(/^\d+$/);
+    expect(b.start).toBe(a.start);
+  });
 });

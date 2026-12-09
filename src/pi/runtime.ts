@@ -82,6 +82,8 @@ export interface ServicesExtras {
   reaper?: Reaper | null;
   /** Process-table scan for leftover reporting (issue #40); absent or null: leftovers are not reported. */
   procs?: (() => Promise<ProcEntry[] | null>) | null;
+  /** Cheap liveness check (`kill(pid, 0)`; negative pid = group) that lets the exit scan skip the process table when nothing can have been left. Absent: always scan. */
+  pidAlive?: (pid: number) => boolean;
   /** When set and returning a string, pi-bg is inactive (Windows, bash owned by another extension): bg_* tools answer with that text (built by W8 from format `failure(...)`). `config().enabled === false` is handled by the tools themselves via failure("inactive"). */
   inactiveReason?: () => string | undefined;
 }
