@@ -255,8 +255,7 @@ async function wait(s: Services, p: BgWaitArgs, signal: AbortSignal | undefined,
   const summaries = await Promise.all(
     r.tasks.map(async (t) => {
       const sum = await summarize(s, s.registry.get(t.id) ?? t, isTerminal(t) ? WAIT_TAIL : undefined);
-      const shown = sum.notified ? s.notify.shownTail(t.id) : undefined;
-      const same = shown !== undefined && sum.lastLines !== undefined && sum.lastLines.length > 0 && sum.lastLines.length === shown.length && sum.lastLines.every((l, i) => l === shown[i]);
+      const same = sum.notified && sum.lastLines !== undefined && sum.lastLines.length > 0 && s.notify.showedTail(t.id, sum.lastLines);
       return same ? { ...sum, lastLines: undefined } : sum;
     }),
   );
