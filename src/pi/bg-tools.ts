@@ -149,7 +149,7 @@ async function readLog(s: Services, t: Task, stream: StreamName, since: number |
     const nl = bytes.indexOf(NL); // the window starts mid-line
     skip = nl < 0 ? bytes.length : nl + 1;
   }
-  if (more || !isTerminal(t) || s.runtime.get(t.id)?.draining) { // the flag survives eviction: the log is read for evicted tasks
+  if (more || !isTerminal(t) || s.runtime.get(t.id)?.draining) { // a draining task is not evicted, but the flag is read from s.runtime so the check does not depend on that
     const cut = cutToLastNewline(bytes);
     if (cut.length > 0 || !more) bytes = cut;
   }
