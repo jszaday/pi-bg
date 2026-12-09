@@ -153,6 +153,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     }
   };
 
+  const log = rt.log; // eviction clears rt.log; the drain below still closes this one
   void handle.exited.then(async (info) => {
     clearTimers();
     // The reaper keeps watching: a job started with `&` can outlive the task in its group (#18), and the watcher exits by itself once the group is empty.
@@ -161,11 +162,8 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     } catch (e) {
       s.ui.notify(failure("listener_failed", { id, error: e instanceof Error ? e.message : String(e) }), "error");
     }
-    try {
-      await rt.log?.close();
-    } catch {
-      /* a failed close leaves the log as written; nothing to do */
-    }
+    // Output from a job left in the group (#47) keeps arriving after the exit; close the log once it ends, off the exit path.
+    void (handle.drained ?? Promise.resolve()).then(() => log?.close()).catch(() => { /* a failed close leaves the log as written; nothing to do */ });
     evictFinished(s);
     hooks.onExit?.(info);
   });

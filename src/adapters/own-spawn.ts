@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync, accessSync, constants } from "node:fs";
 import type { ExitInfo, OutputSink, ProcessHandle, ProcessRunner, RunSpec } from "../contract.js";
 
-/** After the shell exits, wait this long for stdio to end (a grandchild may hold the pipes) before resolving; same value as Pi's native tool. */
+/** After the shell exits, wait this long for stdio to end (a grandchild may hold the pipes) before resolving `exited`; same value as Pi's native tool. The pipes are then still drained while the group has members (#47). */
 const EXIT_STDIO_GRACE_MS = 100;
 
 /** After the leader exits with members left in its group (a job started with `&`), poll this often to notice the group emptying; from then on the group id is never signalled again. */
@@ -74,20 +74,32 @@ export function createOwnSpawnRunner(opts: OwnSpawnOptions): ProcessRunner & { r
         groupGone = true;
         if (groupPoll) clearInterval(groupPoll);
         groupPoll = undefined;
+        if (settled) teardown(); // nothing of ours can write any more; a holder outside the group is not drained
       };
       let info: ExitInfo = { code: null, signal: null };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (graceTimer) clearTimeout(graceTimer);
+      let resolveDrained!: () => void;
+      const drained = new Promise<void>((r) => (resolveDrained = r));
+      let tornDown = false;
+      /** Destroys the pipes and ends the drain. Idempotent. */
+      const teardown = () => {
+        if (tornDown) return;
+        tornDown = true;
         child.stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
+        resolveDrained();
+      };
+      /** Settles the task's exit. The pipes are kept (and drained into the sink) while the group still has members: destroying them would SIGPIPE a `&` job's next write (#47). */
+      const finish = (keepDraining = false) => {
+        if (settled) return;
+        settled = true;
+        if (graceTimer) clearTimeout(graceTimer);
         resolveExit(info);
+        if (!(keepDraining && !groupGone)) teardown();
       };
       const onEnd = () => {
         ended++;
-        if (leaderExited && ended >= 2) finish();
+        if (leaderExited && ended >= 2) { finish(); teardown(); }
       };
       child.stdin?.on("error", () => { /* EPIPE: the program closed stdin or exited; the next write reports it, the exit settles the task */ });
       child.stdout!.on("data", (b: Buffer) => sink(b, "stdout"));
@@ -99,6 +111,7 @@ export function createOwnSpawnRunner(opts: OwnSpawnOptions): ProcessRunner & { r
         sink(Buffer.from(`pi-bg: failed to start shell ${opts.shell}: ${err.message}\n`), "stderr");
         info = { code: 126, signal: null };
         finish();
+        teardown();
       });
       child.once("exit", (code, signal) => {
         leaderExited = true;
@@ -110,15 +123,16 @@ export function createOwnSpawnRunner(opts: OwnSpawnOptions): ProcessRunner & { r
           groupPoll = setInterval(() => { if (!groupAlive(leader)) markGone(); }, GROUP_POLL_MS);
           groupPoll.unref();
         }
-        if (ended >= 2) finish();
-        else graceTimer = setTimeout(finish, EXIT_STDIO_GRACE_MS);
+        if (ended >= 2) { finish(); teardown(); }
+        else graceTimer = setTimeout(() => finish(true), EXIT_STDIO_GRACE_MS);
       });
-      child.once("close", finish);
+      child.once("close", () => { finish(); teardown(); });
       const pid = child.pid;
       if (pid === undefined) return { startError: `Could not start shell ${opts.shell}. Check the shell path and permissions.` };
       return {
         pid,
         exited,
+        drained,
         ...(child.stdin && {
           writeStdin(data: Uint8Array, eof: boolean) {
             const stdin = child.stdin!;
