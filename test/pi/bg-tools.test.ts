@@ -241,6 +241,19 @@ describe("bg_wait", () => {
     expect(h.markSaw.mock.calls.map((c) => c[0])).toEqual(["bg1"]);
     expect(h.sink.sent).toHaveLength(0);
   });
+  it("gives no tail for a task whose notification was already sent, and says where its output is (#52)", async () => {
+    const h = setup();
+    h.start("a", [{ at: 0, chunk: "l1\n" }, { at: 10, exit: exit0 }]);
+    await h.flush();
+    h.clock.advance(10);
+    await h.flush();
+    h.clock.advance(h.config.notify.batchMs);
+    expect(h.sink.sent).toHaveLength(1); // the notification went out before the wait
+    const r = await call(h, "bg_wait", { ids: ["bg1"] });
+    expect(sc(r).reason).toBe("finished");
+    expect(sc(r).tasks[0].last_lines).toBeUndefined();
+    expect(text(r)).toContain("bg1: exited with code 0, runtime 0s (output in its notification)");
+  });
   it("honors mode all and explicit ids", async () => {
     const h = setup();
     h.start("a", [{ at: 1000, exit: exit0 }]);

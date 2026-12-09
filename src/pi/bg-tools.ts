@@ -250,8 +250,13 @@ async function wait(s: Services, p: BgWaitArgs, signal: AbortSignal | undefined,
   const seconds = Math.min(p.timeout_s ?? cfg.defaultTimeoutSeconds, cfg.maxTimeoutSeconds);
   const r = await s.waits.wait({ ids: p.ids, mode: p.mode ?? "any", timeoutMs: seconds * 1000 }, signal);
   sawTerminal(s, r.tasks);
+  // A task whose notification was already sent gets no tail: that message carries it (#52).
   const summaries = await Promise.all(
-    r.tasks.map((t) => summarize(s, s.registry.get(t.id) ?? t, isTerminal(t) ? WAIT_TAIL : undefined)),
+    r.tasks.map((t) => {
+      const cur = s.registry.get(t.id) ?? t;
+      const notified = cur.notifyStatus === "sent" || cur.notifyStatus === "acked";
+      return summarize(s, cur, isTerminal(t) && !notified ? WAIT_TAIL : undefined);
+    }),
   );
   return toWaitResult(r, summaries);
 }
@@ -368,7 +373,7 @@ export function registerBgTools(pi: ExtensionAPI, s: Services): void {
   pi.registerTool({
     name: "bg_monitor",
     label: "bg_monitor",
-    description: "Turn new output lines of a running background task into notifications, so you can wait for specific output instead of polling bg_output. Optional grep (JavaScript regex) keeps only matching lines; lines are batched per second (at most 20 per message), and the monitor stops after max_notifications messages (default 10, maximum 100) or when the task ends. Lines printed before the call are not included. A new call on the same task replaces its monitor; stop true ends it. Monitor messages do not end bg_wait.",
+    description: "Turn new output lines of a running background task into notifications, so you can wait for specific output instead of polling bg_output. Optional grep (JavaScript regex) keeps only matching lines; lines are batched per second (at most 20 per message), and the monitor stops after max_notifications messages (default 10, maximum 100) or when the task ends. Lines printed before the call are not included. A new call on the same task replaces its monitor; stop true ends it. Monitor messages do not end bg_wait and are not sent again if lost; bg_output has the full output.",
     promptSnippet: "bg_monitor: be notified of new output lines of a running task (optionally matching a grep)",
     parameters: SCHEMAS.bg_monitor,
     execute: (_id, params, _signal, _onUpdate, ctx) => monitor(s, params, ctx),

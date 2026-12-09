@@ -130,6 +130,7 @@ export function toBashHandoffResult(
   tail: string[],
   reason: HandoffReason,
   nativeDetails?: Record<string, unknown>,
+  first = true,
 ): AgentToolResult<Record<string, unknown>> {
   const piBg: Record<string, unknown> = { task_id: task.id, reason };
   if (task.logPath !== undefined) piBg.log_path = task.logPath;
@@ -143,7 +144,7 @@ export function toBashHandoffResult(
     log_degraded: task.logDegraded,
   };
   if (task.logPath !== undefined) wire.log_path = task.logPath;
-  const r = make(handoffText(task, tail, reason), wire);
+  const r = make(handoffText(task, tail, reason, first), wire);
   return { ...r, details: { ...nativeDetails, pi_bg: piBg } };
 }
 
