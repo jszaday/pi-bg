@@ -41,17 +41,18 @@ export const MAX_FINISHED_RUNTIME = 50;
 
 /**
  * Releases the output ring of the oldest finished tasks beyond `keep` (by end time). Only tasks whose log is complete and readable
- * are evicted: with no log or a degraded one the ring is the only copy of the output. The registry entry and the handle are kept.
+ * are evicted, and not while the task still drains (it still counts toward `keep`, so only older tasks are pushed out): with no log or a degraded one the ring is the only copy of the output. The registry entry and the handle are kept.
  */
 export function evictFinished(s: Services, keep = MAX_FINISHED_RUNTIME): void {
   const held: { rt: TaskRuntime; endedAt: number }[] = [];
   for (const [id, rt] of s.runtime) {
     const t = s.registry.get(id);
-    if (!t || rt.evicted || rt.draining || !isTerminal(t) || t.logPath === undefined || t.logDegraded) continue;
+    if (!t || rt.evicted || !isTerminal(t) || t.logPath === undefined || t.logDegraded) continue;
     held.push({ rt, endedAt: t.endedAt ?? 0 });
   }
   held.sort((a, b) => a.endedAt - b.endedAt); // stable: ties keep start order
   for (const { rt } of held.slice(0, Math.max(0, held.length - keep))) {
+    if (rt.draining) continue; // over the limit but its ring is the fallback while late log writes may fail; evictFinished re-runs when the drain ends
     rt.tail = createTailBuffer(1);
     rt.log = undefined;
     rt.evicted = true;

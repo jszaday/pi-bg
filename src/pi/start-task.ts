@@ -156,7 +156,8 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
 
   if (handle.drained) {
     rt.draining = true;
-    void handle.drained.then(() => { delete rt.draining; evictFinished(s); }); // eviction was held back while the log was still being written
+    const drainEnded = () => { delete rt.draining; evictFinished(s); }; // eviction was held back while the log was still being written
+    void handle.drained.then(drainEnded, drainEnded); // a rejected drain ends it too: nothing more will arrive
   }
   void handle.exited.then(async (info) => {
     clearTimers();
@@ -167,7 +168,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
       s.ui.notify(failure("listener_failed", { id, error: e instanceof Error ? e.message : String(e) }), "error");
     }
     // Output from a job left in the group (#47) keeps arriving after the exit; close the log once it ends, off the exit path.
-    void (handle.drained ?? Promise.resolve()).then(() => log?.close()).catch(() => { /* a failed close leaves the log as written; nothing to do */ });
+    void (handle.drained ?? Promise.resolve()).then(() => undefined, () => undefined).then(() => log?.close()).catch(() => { /* a failed close leaves the log as written; nothing to do */ });
     evictFinished(s);
     hooks.onExit?.(info);
   });
