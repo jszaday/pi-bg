@@ -1,7 +1,7 @@
 // Issue #46: bg_adopt, the adoption window and the leftovers policy, over the fakes (fake clock, fake process table).
 import { describe, expect, it } from "vitest";
 import type { Leftover, Task } from "../../src/contract.js";
-import { installAdoptionHooks, openLeftoverWindow, reportDelivered } from "../../src/pi/adopt.js";
+import { installAdoptionHooks, openLeftoverWindow, reportDelivered, windowsFor } from "../../src/pi/adopt.js";
 import { registerBgTools } from "../../src/pi/bg-tools.js";
 import { killAll } from "../../src/pi/lifecycle.js";
 import { FakeProcTable } from "../fakes/proctable.js";
@@ -474,5 +474,52 @@ describe("review findings (Greptile round 1)", () => {
     expect((r.structuredContent as { killed: string[] }).killed).toEqual([]);
     expect(e.h.ui.msgs.some((m) => /Could not signal pid 7: EPERM/.test(m))).toBe(true);
     expect(e.procs.alive(7)).toBe(true);
+  });
+});
+
+describe("review findings (Greptile round 2)", () => {
+  it("keepOnReload: a window opened through the old instance's Services is found, and acted on, by the new instance", async () => {
+    const e = await setup([left(7)], { policy: "report", unreported: true });
+    // The new instance: new Services around the same registry and runtime, with its own config (stop) and hooks.
+    const s2 = { ...e.h.s, config: () => ({ ...e.h.config, leftovers: "stop" as const }) };
+    const pi2 = new (await import("../fakes/index.js")).FakePi();
+    installAdoptionHooks(pi2.asExtensionAPI(), s2);
+    reportDelivered(s2, "bg1");
+    expect(windowsFor(s2)).toBe(windowsFor(e.h.s)); // shared by registry
+    await pi2.emit("turn_start", {});
+    await pi2.emit("turn_end", {});
+    expect(e.procs.signals).toEqual([{ pid: 7, signal: "SIGTERM" }]); // the new instance's setting applied
+  });
+
+  it("a small kill.termGraceMs: bg_kill with KILL on an adopted task is reported killed, not failed", async () => {
+    const e = await setup([left(7)]);
+    e.h.config.kill.termGraceMs = 100;
+    await e.adopt(7);
+    const p = e.h.pi.callTool("bg_kill", { id: "bg2", signal: "KILL" });
+    await e.h.flush();
+    for (let t = 0; t < 167; t += 10) { // the whole kill bound for a 100 ms grace, in steps so the exit can resolve between timers
+      e.h.clock.advance(10);
+      await e.h.flush();
+    }
+    const r = await p;
+    expect((r.structuredContent as { killed: string[]; failed: unknown[] })).toMatchObject({ killed: ["bg2"], failed: [] });
+  });
+
+  it("bg_output returns the original log's last line even without a newline (the log is complete)", async () => {
+    const h = makeHarness();
+    const procs = new FakeProcTable().add(7, "s7");
+    h.s.identify = procs.identify;
+    h.s.signalPid = procs.signalPid;
+    registerBgTools(h.pi.asExtensionAPI(), h.s);
+    h.start("printf ready &", [{ at: 0, chunk: "line1\nready", exit: exit0 }]);
+    await h.flush();
+    openLeftoverWindow(h.s, h.s.registry.dispatch("bg1", { type: "leftovers", leftovers: [left(7)] }));
+    await h.pi.callTool("bg_adopt", { id: "bg1", pid: 7 });
+    const r = await h.pi.callTool("bg_output", { id: "bg2" });
+    expect((r.structuredContent as { output: string }).output).toBe("line1\nready");
+    // negative control: the same unterminated line of a RUNNING task stays withheld
+    h.start("printf partial", [{ at: 0, chunk: "a\npartial" }]);
+    await h.flush();
+    expect(((await h.pi.callTool("bg_output", { id: "bg3" })).structuredContent as { output: string }).output).toBe("a");
   });
 });
