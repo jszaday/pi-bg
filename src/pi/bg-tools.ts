@@ -54,6 +54,9 @@ const decoder = new TextDecoder();
 /** The log a task's output is read from: an adopted `&` job reads the log of the task it was left by (issue #46). */
 const logId = (t: Task): TaskId => (t.spec.adopted?.output === "log" ? t.spec.adopted.from : t.id);
 
+/** The task whose ring, log health and partial line hold a task's output: the original task for an adopted group job (#46), else the task itself. */
+const outputSource = (s: Services, t: Task): Task => (t.spec.adopted?.output === "log" ? (s.registry.get(t.spec.adopted.from) ?? t) : t);
+
 /** The task's runtime while its output ring is still held; undefined once evicted (the log answers then). */
 function liveRuntime(s: Services, id: TaskId): TaskRuntime | undefined {
   const rt = s.runtime.get(id);
@@ -63,18 +66,22 @@ function liveRuntime(s: Services, id: TaskId): TaskRuntime | undefined {
 /** Last `n` lines of a task: the in-memory ring while the task has live runtime, else the log; [] when neither has data. */
 async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
   if (n <= 0) return [];
-  const rt = liveRuntime(s, t.id);
-  if (rt && t.spec.adopted?.output !== "log") { // an adopted group job has no ring of its own: its output is the original task's log (#46)
+  // An adopted group job has no ring of its own: its output is the original task's log, with the original's ring as the fallback (#46).
+  const src = outputSource(s, t);
+  const rt = liveRuntime(s, src.id);
+  const ring = (): string[] => {
+    if (!rt) return [];
     const lines = rt.tail.lines(n);
-    const partial = isTerminal(t) && !rt.draining ? rt.tail.partial() : "";
+    const partial = isTerminal(src) && !rt.draining ? rt.tail.partial() : "";
     return (partial ? [...lines, partial] : lines).slice(-n);
-  }
-  if (t.logPath === undefined || t.logDegraded) return [];
+  };
+  if (rt && src === t) return ring();
+  if (src.logPath === undefined || src.logDegraded) return ring();
   const r = await s.logs.read(logId(t), "combined", 0, 0);
-  if ("error" in r) return [];
+  if ("error" in r) return ring();
   const start = Math.max(0, r.totalBytes - MIN_TAIL_WINDOW_BYTES);
   const b = await s.logs.read(logId(t), "combined", start, MIN_TAIL_WINDOW_BYTES);
-  if ("error" in b) return [];
+  if ("error" in b) return ring();
   let lines = normalizeForDisplay(decoder.decode(b.bytes)).split("\n");
   if (start > 0) lines = lines.slice(1);
   if (s.runtime.get(logId(t))?.draining && lines[lines.length - 1] !== "") lines.pop(); // a half-written last line may still complete
@@ -200,9 +207,10 @@ async function output(s: Services, p: BgOutputArgs, ctx: ExtensionContext): Prom
   }
   const stream: StreamName = p.stream !== undefined && s.runner().capabilities.splitStreams ? p.stream : "combined";
   const maxBytes = p.max_bytes ?? s.config().output.maxBytes;
-  const useLog = t.logPath !== undefined && !t.logDegraded;
+  const src = outputSource(s, t); // an adopted group job reads the original task's log, and falls back to its ring
+  const useLog = src.logPath !== undefined && !src.logDegraded;
   const window = re ? GREP_WINDOW_BYTES : Math.max(maxBytes * 4, MIN_TAIL_WINDOW_BYTES);
-  const read = (useLog ? await readLog(s, t, stream, p.since, maxBytes, window) : undefined) ?? readRing(s, t, p.since);
+  const read = (useLog ? await readLog(s, t, stream, p.since, maxBytes, window) : undefined) ?? readRing(s, src, p.since);
 
   let lines = read.lines;
   if (re) lines = grepLines(lines, re, p.context ?? 0);
@@ -211,9 +219,9 @@ async function output(s: Services, p: BgOutputArgs, ctx: ExtensionContext): Prom
     lines = n > 0 ? lines.slice(-n) : [];
   }
   const capped = capBytes(lines, maxBytes, p.since === undefined ? "end" : "start");
-  const degraded = t.logDegraded || !read.fromLog;
+  const degraded = src.logDegraded || !read.fromLog;
   sawTerminal(s, [t]);
-  const rt = liveRuntime(s, t.id);
+  const rt = liveRuntime(s, src.id);
   const notes: string[] = [];
   if (degraded) notes.push(failure("log_degraded", { id: t.id, error: "the log could not be written or read", kib: Math.round(s.config().output.ringBytes / 1024) }));
   if (p.stream !== undefined && p.stream !== stream) notes.push(failure("stream_unsupported", { stream: p.stream }));
@@ -300,7 +308,7 @@ async function monitor(s: Services, p: BgMonitorArgs, ctx: ExtensionContext): Pr
   }
   const maxNotifications = p.max_notifications ?? DEFAULT_MAX_NOTIFICATIONS;
   // A line the task had begun before this call is not "new": the policy skips the rest of it.
-  const midLine = (liveRuntime(s, t.id)?.tail.partial() ?? "") !== "";
+  const midLine = (liveRuntime(s, outputSource(s, t).id)?.tail.partial() ?? "") !== ""; // an adopted group job's line lives in the original task's ring
   const { replaced } = s.monitors.start(t.id, { grep, maxNotifications, midLine });
   return toMonitorResult({ id: t.id, monitoring: true, ...(p.grep !== undefined ? { grep: p.grep } : {}), maxNotifications, replaced });
 }
