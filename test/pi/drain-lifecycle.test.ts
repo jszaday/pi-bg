@@ -239,6 +239,23 @@ describe("an adopted group job's output after the exit (#46, #47)", () => {
     expect(monitored(h)).toEqual([["bg2", ["ready"]]]);
   });
 
+  it("a monitor started mid-line skips the rest of that line, which began in the original task's output", async () => {
+    const { h, tasks } = await adopted();
+    tasks[0].sink(enc("not "), "stdout");
+    await h.pi.callTool("bg_monitor", { id: "bg2", grep: "^ready$" });
+    tasks[0].sink(enc("ready\nready\n"), "stdout");
+    h.clock.advance(MONITOR_BATCH_MS);
+    expect(monitored(h)).toEqual([["bg2", ["ready"]]]); // only the second line: the first one is "not ready"
+  });
+
+  it("falls back to the original task's ring when its log cannot be read, and says so", async () => {
+    const { h, tasks } = await adopted();
+    tasks[0].sink(enc("late\n"), "stdout");
+    h.logs.read = async () => ({ error: "EIO" });
+    const r = await h.pi.callTool("bg_output", { id: "bg2" });
+    expect((r.structuredContent as { output: string; log_degraded: boolean })).toMatchObject({ output: "late", log_degraded: true });
+  });
+
   it("stops relaying once the adopted task has ended", async () => {
     const { h, tasks, procs } = await adopted();
     await h.pi.callTool("bg_monitor", { id: "bg2" });
