@@ -1,0 +1,136 @@
+// Issue #40 wiring with fakes: the scan never delays the state change (kill, shutdown and sawTerminal ordering), kills skip group
+// members, one shared sampler serves all tasks, and an unreadable process table is reported once.
+import { describe, expect, it } from "vitest";
+import type { ProcEntry } from "../../src/core/leftovers.js";
+import type { TaskSpec } from "../../src/contract.js";
+import { killTasks } from "../../src/pi/kill.js";
+import { startTask } from "../../src/pi/start-task.js";
+import { w6bEnv, w6bFlush } from "./w6b-helpers.js";
+
+const spec: TaskSpec = { command: "c", cwd: "/", hardTimeoutMs: null, bgTimeoutMs: null, notify: "done", startInBackground: true };
+const entry = (pid: number, ppid: number, pgid: number, start = `s${pid}`): ProcEntry => ({ pid, ppid, pgid, sid: pgid, stat: "S", start, args: `p${pid}` });
+const exit0 = { code: 0, signal: null };
+
+type Procs = () => Promise<ProcEntry[] | null>;
+function setup(procs: Procs, extra: Record<string, unknown> = {}) {
+  const e = w6bEnv();
+  const s = { ...e.s, procs, ...extra };
+  const start = () => {
+    const r = startTask(s, spec);
+    if (!r.ok) throw new Error(r.message);
+    return r;
+  };
+  return { e, s, start };
+}
+
+describe("the leftover scan never delays the state change", () => {
+  it("a hanging scan: bg_kill's wait ends and the task is terminal at once (so sawTerminal sees it)", async () => {
+    const { e, s, start } = setup(() => new Promise(() => {}));
+    const r = start();
+    const res = await killTasks(s, [r.task.id], "bg_kill");
+    expect(res.killed).toEqual([r.task.id]);
+    expect(e.s.registry.get(r.task.id)!.state).toBe("killed");
+    expect(e.s.registry.get(r.task.id)!.leftovers).toBeUndefined();
+  });
+
+  it("a throwing scan and a null table: terminal, nothing reported, one notice for the unreadable table", async () => {
+    for (const procs of [(() => Promise.reject(new Error("boom"))) as Procs, (async () => null) as Procs]) {
+      const { e, start } = setup(procs);
+      e.runner.script([{ at: 5000, exit: exit0 }]);
+      const a = start();
+      e.runner.script([{ at: 5000, exit: exit0 }]);
+      const b = start();
+      e.clock.advance(5000);
+      await w6bFlush();
+      expect(e.s.registry.get(a.task.id)!.state).toBe("exited");
+      expect(e.s.registry.get(b.task.id)!.state).toBe("exited");
+      expect(e.s.registry.get(a.task.id)!.leftovers).toBeUndefined();
+      expect(e.notices.filter((n) => n.msg.includes("process table"))).toHaveLength(1);
+    }
+  });
+
+  it("a late scan: terminal first, the leftovers arrive afterwards", async () => {
+    let release!: (t: ProcEntry[]) => void;
+    const { e, start } = setup(() => new Promise((r) => (release = r)));
+    e.runner.script([{ at: 100, exit: exit0 }]);
+    const r = start();
+    const pgid = r.handle.pid!;
+    e.clock.advance(100);
+    await w6bFlush();
+    expect(e.s.registry.get(r.task.id)!.state).toBe("exited");
+    expect(e.s.registry.get(r.task.id)!.leftovers).toBeUndefined();
+    release([entry(pgid + 1, 1, pgid)]);
+    await w6bFlush();
+    expect(e.s.registry.get(r.task.id)!.leftovers).toMatchObject([{ pid: pgid + 1, kind: "group", start: `s${pgid + 1}` }]);
+  });
+});
+
+describe("exits caused by a stop", () => {
+  it("do not report group members the runner is about to SIGKILL; a natural exit with the same table does", async () => {
+    let table: ProcEntry[] = [];
+    const { e, s, start } = setup(async () => table);
+    const killed = start();
+    table = [entry(killed.handle.pid! + 1, 1, killed.handle.pid!)];
+    await killTasks(s, [killed.task.id], "bg_kill");
+    await w6bFlush();
+    expect(e.s.registry.get(killed.task.id)!.leftovers).toBeUndefined(); // negative: stop
+
+    e.runner.script([{ at: 10, exit: exit0 }]);
+    const natural = start();
+    table = [entry(natural.handle.pid! + 1, 1, natural.handle.pid!)];
+    e.clock.advance(10);
+    await w6bFlush();
+    expect(e.s.registry.get(natural.task.id)!.leftovers).toHaveLength(1);
+  });
+
+  it("still report a descendant that escaped the group", async () => {
+    let table: ProcEntry[] = [];
+    const { e, s, start } = setup(async () => table);
+    const r = start();
+    const root = r.handle.pid!;
+    table = [entry(root, 1, root), entry(root + 5, root, root + 5)]; // child in its own group (setsid)
+    e.clock.advance(2000); // one shared sample sees the child
+    await w6bFlush();
+    table = [entry(root + 5, 1, root + 5)]; // after the shell died: reparented
+    await killTasks(s, [r.task.id], "bg_kill");
+    await w6bFlush();
+    expect(e.s.registry.get(r.task.id)!.leftovers).toMatchObject([{ pid: root + 5, kind: "escaped" }]);
+  });
+});
+
+describe("cost", () => {
+  it("one table read per interval however many tasks run, and none after the last exits", async () => {
+    let reads = 0;
+    const { e, start } = setup(async () => (reads++, []));
+    for (let i = 0; i < 3; i++) {
+      e.runner.script([{ at: 7000, exit: exit0 }]);
+      start();
+    }
+    e.clock.advance(2000);
+    await w6bFlush();
+    expect(reads).toBe(1);
+    e.clock.advance(5000);
+    await w6bFlush();
+    const atExit = reads;
+    e.clock.advance(60_000);
+    await w6bFlush();
+    expect(reads).toBe(atExit); // sampler stopped (exit scans are skipped or already done)
+  });
+
+  it("the exit scan is skipped when the group is gone and nothing live was tracked; with a live group it runs", async () => {
+    let reads = 0;
+    let groupAlive = false;
+    const { e, start } = setup(async () => (reads++, []), { pidAlive: (pid: number) => pid < 0 && groupAlive });
+    e.runner.script([{ at: 100, exit: exit0 }]);
+    start();
+    e.clock.advance(100);
+    await w6bFlush();
+    expect(reads).toBe(0);
+    groupAlive = true;
+    e.runner.script([{ at: 100, exit: exit0 }]);
+    start();
+    e.clock.advance(100);
+    await w6bFlush();
+    expect(reads).toBe(1);
+  });
+});

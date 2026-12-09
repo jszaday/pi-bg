@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classify, parsePs, track, type ProcEntry, type Tracked } from "../../src/core/leftovers.js";
+import { classify, parseProcStat, parsePs, prune, track, type ProcEntry, type Tracked } from "../../src/core/leftovers.js";
 import { leftoversText, notificationText, summaryText } from "../../src/core/format.js";
 
 const p = (pid: number, ppid: number, pgid: number, sid: number, args = "x", start = `t${pid}`, stat = "S"): ProcEntry => ({ pid, ppid, pgid, sid, stat, start, args });
@@ -39,6 +39,34 @@ describe("classify", () => {
   });
   it("cuts long commands", () => {
     expect(classify([p(200, 1, SHELL, SHELL, "a".repeat(500))], SHELL, new Map())[0].command).toHaveLength(200);
+  });
+});
+
+describe("classify without group members (a stop)", () => {
+  it("skips group members but keeps tracked escapees", () => {
+    const table = [p(200, 1, SHELL, SHELL, "job"), p(300, 1, 300, 300, "daemon")];
+    expect(classify(table, SHELL, new Map([[300, "t300"]]), { group: false }).map((l) => l.pid)).toEqual([300]);
+    expect(classify(table, SHELL, new Map([[300, "t300"]])).map((l) => l.pid)).toEqual([200, 300]);
+  });
+});
+
+describe("parseProcStat", () => {
+  it("reads ppid, pgrp, session and starttime, with a command name containing spaces and parentheses", () => {
+    const stat = "321 (my (odd) cmd) S 100 100 100 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 987654 1000 10 18446744073709551615";
+    expect(parseProcStat(stat, "sleep\u0000300\u0000")).toEqual({ pid: 321, ppid: 100, pgid: 100, sid: 100, stat: "S", start: "987654", args: "sleep 300" });
+    expect(parseProcStat(stat, "")?.args).toBe("[my (odd) cmd]");
+  });
+  it("rejects garbage", () => {
+    expect(parseProcStat("nonsense", "")).toBeNull();
+    expect(parseProcStat("1 (x) S a b c", "")).toBeNull();
+  });
+});
+
+describe("prune", () => {
+  it("drops gone pids and pids whose start time changed; keeps matching ones", () => {
+    const t: Tracked = new Map([[1, "a"], [2, "b"], [3, "c"]]);
+    prune(t, [p(1, 0, 1, 1, "x", "a"), p(2, 0, 2, 2, "x", "other")]);
+    expect([...t]).toEqual([[1, "a"]]);
   });
 });
 

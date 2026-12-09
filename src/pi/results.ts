@@ -1,5 +1,5 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import type { HandoffReason, NotifyLevel, StreamName, Task, TaskState, TaskSummary, WaitReason, WaitResult } from "../contract.js";
+import type { HandoffReason, Leftover, NotifyLevel, StreamName, Task, TaskState, TaskSummary, WaitReason, WaitResult } from "../contract.js";
 import { type KillResult, type StatusPage, type OutputResult, handoffText, killText, monitorStartText, monitorStopText, outputText, summaryText, waitText, writeText } from "../core/format.js";
 import type { ToolName } from "../tools/schemas.js";
 
@@ -22,7 +22,7 @@ export interface WireTaskSummary {
   log_path?: string;
   log_degraded: boolean;
   last_lines?: string[];
-  leftovers?: { pid: number; start: string; pgid: number; kind: "group" | "escaped"; command: string }[];
+  leftovers?: Leftover[];
 }
 export interface WireStatus {
   tasks: WireTaskSummary[];

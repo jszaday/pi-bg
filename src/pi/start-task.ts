@@ -2,12 +2,13 @@
 // creates the task, starts the runner, wires output (ring tail, log, byte counts), timers and exit handling.
 // Pi-free: only the Services ports are used, so it is testable with the fakes.
 
-import type { ExitInfo, Leftover, ProcessHandle, Task, TaskId, TaskSpec, TimerHandle } from "../contract.js";
+import type { ExitInfo, ProcessHandle, Task, TaskId, TaskSpec } from "../contract.js";
 import { failure } from "../core/format.js";
-import { classify, track, type Tracked } from "../core/leftovers.js";
+import { classify, type Tracked } from "../core/leftovers.js";
 import { createTailBuffer } from "../core/tail.js";
 import { isTerminal } from "../core/task.js";
 import { planTimers } from "../core/timeout-policy.js";
+import { samplerFor } from "./leftover-sampler.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
 
 /** Callbacks of the caller that holds the task (the foreground exec). All optional. */
@@ -32,9 +33,6 @@ export interface StartOptions {
 export type StartResult =
   | { ok: true; task: Task; runtime: TaskRuntime; handle: ProcessHandle }
   | { ok: false; kind: "task_limit" | "spawn_failed"; message: string; task?: Task };
-
-/** Interval of the descendant sample while a task runs (one `ps` per task per interval); a process that double-forks and escapes within it is missed. */
-export const LEFTOVER_SAMPLE_MS = 2000;
 
 const logDegradedText = (s: Services, id: TaskId, error: string): string =>
   failure("log_degraded", { id, error, kib: Math.round(s.config().output.ringBytes / 1024) });
@@ -112,27 +110,10 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     rt.timers = [];
   };
 
-  // Leftover reporting (#40): while the shell lives, sample its descendants so those that later leave the group can be named at exit.
-  const procs = s.procs ?? null;
-  const tracked: Tracked = new Map();
-  let sampleTimer: TimerHandle | undefined;
-  let sampling = false;
-  let stopped = false;
-  const sample = (): void => {
-    if (!procs || handle.pid === undefined || stopped) return;
-    sampleTimer = s.clock.setTimeout(async () => {
-      if (sampling) return;
-      sampling = true;
-      try {
-        const table = await procs();
-        if (table && !stopped) track(tracked, table, handle.pid!);
-      } finally {
-        sampling = false;
-      }
-      sample();
-    }, LEFTOVER_SAMPLE_MS);
-  };
-  sample();
+  // Leftover reporting (#40): the shared sampler records the shell's descendants while it runs (see leftover-sampler.ts).
+  const sampler = handle.pid !== undefined ? samplerFor(s) : null;
+  const rootPid = handle.pid;
+  const tracked: Tracked | undefined = sampler && rootPid !== undefined ? sampler.add(rootPid) : undefined;
 
   const { handoffInMs, killInMs } = planTimers(spec);
   if (handoffInMs !== null) {
@@ -150,22 +131,33 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     );
   }
 
+  // After the exit was dispatched: scan once and attach what outlived the task. Never awaited by the exit path (kill, shutdown and
+  // sawTerminal ordering must not depend on `ps`), so a slow or failing scan only delays the report.
+  const reportLeftovers = async (): Promise<void> => {
+    if (!sampler || rootPid === undefined || !tracked) return;
+    const seen = sampler.remove(rootPid);
+    try {
+      const alive = s.pidAlive;
+      if (alive) {
+        for (const pid of [...seen.keys()]) if (!alive(pid)) seen.delete(pid);
+        if (!alive(-rootPid) && seen.size === 0) return; // group empty and no live descendant: nothing can have been left
+      }
+      const table = await s.procs!();
+      if (!table) return sampler.unavailable();
+      const cur = s.registry.get(id);
+      const stopped = cur !== undefined && (cur.killCause !== undefined || cur.hardTimeoutFired === true);
+      const leftovers = classify(table, rootPid, seen, { group: !stopped }); // a stop's group members are about to be SIGKILLed by the runner
+      if (leftovers.length > 0) s.registry.dispatch(id, { type: "leftovers", leftovers });
+    } catch {
+      /* best effort: report nothing */
+    }
+  };
+
   void handle.exited.then(async (info) => {
     clearTimers();
-    stopped = true;
-    if (sampleTimer !== undefined) s.clock.clearTimeout(sampleTimer);
-    let leftovers: Leftover[] | undefined;
-    if (procs && handle.pid !== undefined) {
-      try {
-        const table = await procs();
-        if (table) leftovers = classify(table, handle.pid, tracked);
-      } catch {
-        /* the scan is best effort: report nothing */
-      }
-    }
     // The reaper keeps watching: a job started with `&` can outlive the task in its group (#18), and the watcher exits by itself once the group is empty.
     try {
-      s.registry.dispatch(id, { type: "exit", code: info.code, signal: info.signal, at: s.clock.now(), ...(leftovers && { leftovers }) });
+      s.registry.dispatch(id, { type: "exit", code: info.code, signal: info.signal, at: s.clock.now() });
     } catch (e) {
       s.ui.notify(failure("listener_failed", { id, error: e instanceof Error ? e.message : String(e) }), "error");
     }
@@ -177,6 +169,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     evictFinished(s);
     hooks.onExit?.(info);
   });
+  void handle.exited.then(() => reportLeftovers(), () => undefined);
 
   return { ok: true, task: s.registry.get(id) ?? task, runtime: rt, handle };
 }

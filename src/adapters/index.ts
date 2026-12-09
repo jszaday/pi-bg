@@ -5,5 +5,5 @@ export { createPiOpsRunner } from "./pi-ops.js";
 export { createFsLogStore, resolveBaseDir } from "./log-store.js";
 export { createReaper } from "./reaper.js";
 export { piShellEnv, resolveShell } from "./shell.js";
-export { createProcScan } from "./proc-scan.js";
+export { createProcScan, pidAlive } from "./proc-scan.js";
 export type { ProcScan } from "./proc-scan.js";
