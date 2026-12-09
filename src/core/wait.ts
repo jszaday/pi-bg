@@ -27,6 +27,9 @@ export class WaitCoordinator {
   private readonly queueMaxMs: number;
   private readonly pendingPollMs: number;
   private userMessageQueued = false;
+  // A pending-message state already reported by an early return stays quiet until turn_start: a follow-up is delivered only when
+  // the agent would stop, so it can stay queued across many bg_wait calls and would otherwise end each of them at once.
+  private pendingReported = false;
 
   constructor(
     private readonly deps: {
@@ -62,7 +65,7 @@ export class WaitCoordinator {
     if (this.userMessageQueued) return Promise.resolve(done("user_message")); // queued before this wait began
 
     // Pi's queue already holds a steer or follow-up (the user's, or one an extension queued before this tool call).
-    if (this.deps.confirmQueued() === true) return Promise.resolve(done("user_message"));
+    if (this.pendingQueued()) return Promise.resolve(done("user_message"));
 
     const timeoutMs = this.clampTimeout(req.timeoutMs);
     if (timeoutMs <= 0) return Promise.resolve(done("timeout"));
@@ -90,7 +93,7 @@ export class WaitCoordinator {
       const pollPending = (): void => {
         w.pendingTimer = clock.setTimeout(() => {
           if (!this.active.has(w)) return;
-          if (this.deps.confirmQueued() === true) w.finish("user_message");
+          if (this.pendingQueued()) w.finish("user_message");
           else pollPending();
         }, this.pendingPollMs);
       };
@@ -118,7 +121,7 @@ export class WaitCoordinator {
         w.settleTimer = clock.setTimeout(() => {
           if (!this.active.has(w)) return;
           const elapsed = clock.now() - at;
-          if (this.deps.confirmQueued() !== false || elapsed >= this.queueMaxMs) {
+          if (this.confirmQueued() !== false || elapsed >= this.queueMaxMs) {
             w.finish("user_message");
           } else {
             step(Math.min(POLL_MS, this.queueMaxMs - elapsed));
@@ -130,12 +133,9 @@ export class WaitCoordinator {
   }
 
   // Another extension queued a message for the agent (`pi-bg:wake`, DESIGN section 8.5). Active waits end at once: the sender
-  // emits after queueing. With no wait active it is remembered like a user message, until the next turn starts.
+  // emits after queueing. It is also remembered like a user message, so a later wait in the same tool batch ends too.
   onWake(): void {
-    if (this.active.size === 0) {
-      this.userMessageQueued = true;
-      return;
-    }
+    this.userMessageQueued = true; // also for a later wait in the same tool batch
     for (const w of [...this.active]) w.finish("user_message");
   }
 
@@ -147,6 +147,23 @@ export class WaitCoordinator {
 
   clearQueuedUserMessage(): void {
     this.userMessageQueued = false;
+    this.pendingReported = false;
+  }
+
+  // confirmQueued() can throw once the Pi context is stale (after /reload); a throw means unknown.
+  private confirmQueued(): boolean | undefined {
+    try {
+      return this.deps.confirmQueued();
+    } catch {
+      return undefined;
+    }
+  }
+
+  // True once per pending state (until turn_start): the early return it causes is reported, later waits run normally.
+  private pendingQueued(): boolean {
+    if (this.pendingReported || this.confirmQueued() !== true) return false;
+    this.pendingReported = true;
+    return true;
   }
 
   // Session shutdown: resolve every active wait as `aborted` and clear its timers, so none outlives the session.
