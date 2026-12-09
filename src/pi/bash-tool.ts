@@ -6,13 +6,16 @@ import os from "node:os";
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { AgentToolResult, ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import type { HandoffReason, TaskId, TaskSpec } from "../contract.js";
-import { BASH_GUIDELINES, failure } from "../core/format.js";
+import { BASH_GUIDELINES, failure, leftoversText } from "../core/format.js";
 import { effectiveBgTimeoutMs, effectiveNotifyLevel } from "../core/timeout-policy.js";
 import { BashParams, type BashArgs } from "../tools/schemas.js";
 import { bashRenderResult } from "./bash-render.js";
 import { toBashHandoffResult } from "./results.js";
 import type { Services } from "./runtime.js";
 import { startTask } from "./start-task.js";
+
+/** How long a finished foreground command waits for the leftover scan before returning without it. */
+export const FOREGROUND_LEFTOVER_WAIT_MS = 250;
 
 const SENTINEL_PREFIX = "pi-bg-handoff:";
 const HANDOFF_TAIL_LINES = 20;
@@ -137,6 +140,32 @@ export function registerBashTool(
   }
 
   /** Builds the exec of one foreground call; the task is created when the native tool calls it. */
+  /** Foreground calls' leftover scans, read by `execute` once the native result exists (issue #40). */
+  const scans = new Map<string, { id: TaskId; done: Promise<void> }>();
+
+  /**
+   * Appends the leftover report to a finished foreground result. Waits at most FOREGROUND_LEFTOVER_WAIT_MS for the scan (the state change
+   * already happened); on expiry the result says so and bg_status has the details once the scan lands.
+   */
+  async function withLeftovers<R extends { content: AgentToolResult<unknown>["content"] }>(toolCallId: string, result: R): Promise<R> {
+    const scan = scans.get(toolCallId);
+    scans.delete(toolCallId);
+    if (!scan) return result;
+    let timer: unknown;
+    const late = new Promise<true>((resolve) => {
+      timer = s.clock.setTimeout(() => resolve(true), FOREGROUND_LEFTOVER_WAIT_MS);
+    });
+    const timedOut = await Promise.race([scan.done.then(() => false as const), late]);
+    s.clock.clearTimeout(timer);
+    const extra = timedOut
+      ? `The scan for processes left running by this command did not finish in time; bg_status with id ${scan.id} shows them if there are any.`
+      : leftoversText(s.registry.get(scan.id)?.leftovers);
+    if (!extra) return result;
+    const content = [...result.content];
+    content.push({ type: "text", text: `\n${extra}` });
+    return { ...result, content };
+  }
+
   function makeExec(toolCallId: string, p: BashArgs) {
     return (command: string, cwd: string, o: { onData: (d: Buffer) => void; signal?: AbortSignal; env?: NodeJS.ProcessEnv }) =>
       new Promise<{ exitCode: number | null }>((resolve, reject) => {
@@ -182,6 +211,7 @@ export function registerBashTool(
         });
         if (!r.ok) return settle(() => reject(new Error(r.message)));
         fg.taskId = r.task.id;
+        scans.set(toolCallId, { id: r.task.id, done: r.leftoversDone });
         if (!settled) foregrounds.set(fg.taskId, fg);
         if (o.signal?.aborted) onAbort();
         else o.signal?.addEventListener("abort", onAbort, { once: true });
@@ -214,8 +244,9 @@ export function registerBashTool(
       if (params.run_in_background === true) return runBackground(toolCallId, params, cwd);
       const native = createBashToolDefinition(cwd, { operations: { exec: makeExec(toolCallId, params) }, commandPrefix: shellPrefix() });
       try {
-        return await native.execute(toolCallId, params, signal, onUpdate, ctx);
+        return await withLeftovers(toolCallId, await native.execute(toolCallId, params, signal, onUpdate, ctx));
       } catch (err) {
+        scans.delete(toolCallId);
         const hit = mechanism.recover(toolCallId, err);
         if (!hit) throw err;
         return handoffResult(hit.taskId, hit.reason);

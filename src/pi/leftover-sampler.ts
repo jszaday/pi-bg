@@ -2,12 +2,38 @@
 // Each registered shell root accumulates its descendants (see core/leftovers.ts `track`), so processes that later leave the task's group can be named at exit.
 
 import { failure } from "../core/format.js";
-import { prune, track, type Tracked } from "../core/leftovers.js";
+import { prune, track, type ProcEntry, type Tracked } from "../core/leftovers.js";
 import type { Services } from "./runtime.js";
 import type { TimerHandle } from "../contract.js";
 
 /** Interval between table reads while any task runs; a process that escapes and double-forks between two reads is missed. */
 export const LEFTOVER_SAMPLE_MS = 2000;
+
+/** Longest a process-table read may take before it counts as failed (a hung read must not wedge the sampler or the exit scan). */
+export const SCAN_TIMEOUT_MS = 2500;
+
+/**
+ * One bounded table read: the table, or null when the read failed, threw or timed out (the one-time warning is raised then).
+ * Used by the sampler and the exit scan; null when no scanner is configured.
+ */
+export async function scanWithin(s: Services): Promise<ProcEntry[] | null> {
+  const procs = s.procs;
+  if (!procs) return null;
+  let timer: TimerHandle | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = s.clock.setTimeout(() => resolve(null), SCAN_TIMEOUT_MS);
+  });
+  let table: ProcEntry[] | null = null;
+  try {
+    table = await Promise.race([procs(), timeout]);
+  } catch {
+    table = null;
+  } finally {
+    if (timer !== undefined) s.clock.clearTimeout(timer);
+  }
+  if (!table) samplerFor(s)?.unavailable();
+  return table;
+}
 
 export interface LeftoverSampler {
   /** Starts tracking descendants of the shell `rootPid`; returns its (live, mutated) tracked map. */
@@ -41,16 +67,14 @@ export function samplerFor(s: Services): LeftoverSampler | null {
       timer = undefined;
       busy = true;
       try {
-        const table = await procs();
-        if (!table) unavailable();
-        else for (const [pid, tracked] of roots) { track(tracked, table, pid); prune(tracked, table); }
-      } catch {
-        unavailable();
+        const table = await scanWithin(s);
+        if (table) for (const [pid, tracked] of roots) { track(tracked, table, pid); prune(tracked, table); }
       } finally {
         busy = false;
       }
       schedule();
     }, LEFTOVER_SAMPLE_MS);
+    (timer as { unref?: () => void } | undefined)?.unref?.(); // the system clock returns a Node timer; the sampler must not keep the process alive
   };
   const sampler: LeftoverSampler = {
     add(rootPid) {

@@ -8,7 +8,7 @@ import { classify, type Tracked } from "../core/leftovers.js";
 import { createTailBuffer } from "../core/tail.js";
 import { isTerminal } from "../core/task.js";
 import { planTimers } from "../core/timeout-policy.js";
-import { samplerFor } from "./leftover-sampler.js";
+import { samplerFor, scanWithin } from "./leftover-sampler.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
 
 /** Callbacks of the caller that holds the task (the foreground exec). All optional. */
@@ -31,7 +31,7 @@ export interface StartOptions {
 }
 
 export type StartResult =
-  | { ok: true; task: Task; runtime: TaskRuntime; handle: ProcessHandle }
+  | { ok: true; task: Task; runtime: TaskRuntime; handle: ProcessHandle; /** Settles (never rejects) once the leftover scan after the exit has finished or been skipped. */ leftoversDone: Promise<void> }
   | { ok: false; kind: "task_limit" | "spawn_failed"; message: string; task?: Task };
 
 const logDegradedText = (s: Services, id: TaskId, error: string): string =>
@@ -142,8 +142,8 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
         for (const pid of [...seen.keys()]) if (!alive(pid)) seen.delete(pid);
         if (!alive(-rootPid) && seen.size === 0) return; // group empty and no live descendant: nothing can have been left
       }
-      const table = await s.procs!();
-      if (!table) return sampler.unavailable();
+      const table = await scanWithin(s);
+      if (!table) return;
       const cur = s.registry.get(id);
       const stopped = cur !== undefined && (cur.killCause !== undefined || cur.hardTimeoutFired === true);
       const leftovers = classify(table, rootPid, seen, { group: !stopped }); // a stop's group members are about to be SIGKILLed by the runner
@@ -169,7 +169,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     evictFinished(s);
     hooks.onExit?.(info);
   });
-  void handle.exited.then(() => reportLeftovers(), () => undefined);
+  const leftoversDone = handle.exited.then(() => reportLeftovers(), () => undefined);
 
-  return { ok: true, task: s.registry.get(id) ?? task, runtime: rt, handle };
+  return { ok: true, task: s.registry.get(id) ?? task, runtime: rt, handle, leftoversDone };
 }
