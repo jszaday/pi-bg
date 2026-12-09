@@ -254,14 +254,14 @@ describe("bg_wait", () => {
     }
     it("gives no tail when the notification carried the same one, and says where it is", async () => {
       const h = await notified("l1\n");
-      vi.spyOn(h.s.notify, "shownTail").mockReturnValue(["l1"]);
+      vi.spyOn(h.s.notify, "showedTail").mockImplementation((_id, lines) => lines.join("\n") === "l1");
       const r = await call(h, "bg_wait", { ids: ["bg1"] });
       expect(sc(r).tasks[0].last_lines).toBeUndefined();
       expect(text(r)).toContain("bg1: exited with code 0, runtime 0s (output in its notification)");
     });
     it("keeps the tail when the notification's differs (a final line without a newline, later lines, an unreadable tail)", async () => {
       const h = await notified("l1\nresult");
-      vi.spyOn(h.s.notify, "shownTail").mockReturnValue(["l1"]); // a notification tail leaves out the unterminated last line
+      vi.spyOn(h.s.notify, "showedTail").mockImplementation((_id, lines) => lines.join("\n") === "l1"); // a notification tail leaves out the unterminated last line
       const r = await call(h, "bg_wait", { ids: ["bg1"] });
       expect(sc(r).tasks[0].last_lines).toEqual(["l1", "result"]);
       expect(text(r)).not.toContain("in its notification");

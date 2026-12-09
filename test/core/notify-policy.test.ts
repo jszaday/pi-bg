@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BgConfig, KillCause, NotifyLevel, Task, TaskEvent, TaskId, TaskSummary } from "../../src/contract.js";
 import { createIdAllocator } from "../../src/core/ids.js";
-import { isErrorOutcome, NotificationPolicy } from "../../src/core/notify-policy.js";
+import { isErrorOutcome, NotificationPolicy, tailFingerprint } from "../../src/core/notify-policy.js";
 import { TaskRegistry } from "../../src/core/registry.js";
 import { FakeClock, FakeNotificationSink } from "../fakes/index.js";
 
@@ -94,14 +94,21 @@ describe("delivery options", () => {
   });
 });
 
-describe("shownTail (#52)", () => {
-  it("is undefined until a notification is sent, then the tail that message carried", () => {
+describe("showedTail (#52)", () => {
+  it("is false until a notification is sent, then true only for the tail that message carried", () => {
     const s = setup();
     s.registry.add("bg1");
     s.registry.dispatch("bg1", exit(0));
-    expect(s.policy.shownTail("bg1")).toBeUndefined(); // pending, not sent
+    expect(s.policy.showedTail("bg1", [])).toBe(false); // pending, not sent
     s.clock.advance(500);
-    expect(s.policy.shownTail("bg1")).toEqual(s.sink.sent[0].batch.items[0].tail);
+    expect(s.policy.showedTail("bg1", s.sink.sent[0].batch.items[0].tail)).toBe(true);
+    expect(s.policy.showedTail("bg1", ["other"])).toBe(false);
+  });
+  it("the fingerprint tells apart tails that differ in content, order or line split", () => {
+    expect(tailFingerprint(["a", "b"])).toBe(tailFingerprint(["a", "b"]));
+    expect(tailFingerprint(["a", "b"])).not.toBe(tailFingerprint(["b", "a"]));
+    expect(tailFingerprint(["ab"])).not.toBe(tailFingerprint(["a", "b"]));
+    expect(tailFingerprint(["l1"])).not.toBe(tailFingerprint(["l1", "result"]));
   });
 });
 

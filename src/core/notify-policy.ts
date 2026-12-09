@@ -18,12 +18,23 @@ export function isErrorOutcome(t: Pick<Task, "state" | "exitCode" | "signal">): 
   return t.state !== "exited" || (t.exitCode ?? 0) !== 0 || (t.signal ?? null) !== null;
 }
 
+/** Line count plus a 32-bit FNV-1a hash of the lines: enough to tell "the same tail" without keeping the output. */
+export function tailFingerprint(lines: readonly string[]): string {
+  let h = 0x811c9dc5;
+  const text = lines.join("\n");
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${lines.length}:${h.toString(16)}`;
+}
+
 export class NotificationPolicy {
   private queue: TaskId[] = [];
   private timer: TimerHandle | undefined;
   private readonly handled = new Set<TaskId>(); // once-only latch for terminal transitions
   private readonly redelivered = new Set<TaskId>(); // at most one redelivery per task
-  private readonly shown = new Map<TaskId, string[]>(); // the tail each task's last sent notification carried (#52)
+  private readonly shown = new Map<TaskId, string>(); // fingerprint of the tail each task's last sent notification carried (#52); a few bytes per task, not the lines
 
   constructor(
     private readonly deps: {
@@ -57,9 +68,10 @@ export class NotificationPolicy {
     }
   }
 
-  /** The tail lines the task's sent notification carried; undefined when none was sent. Lets bg_wait avoid repeating them (#52). */
-  shownTail(id: TaskId): readonly string[] | undefined {
-    return this.shown.get(id);
+  /** True when the task's last sent notification carried exactly `lines` (compared by fingerprint). Lets bg_wait avoid repeating them (#52). */
+  showedTail(id: TaskId, lines: readonly string[]): boolean {
+    const f = this.shown.get(id);
+    return f !== undefined && f === tailFingerprint(lines);
   }
 
   // A tool result already told the agent about this terminal task.
@@ -98,7 +110,7 @@ export class NotificationPolicy {
     }
     // Mark sent before sending: an ack (message_end) may arrive synchronously inside sink.send.
     const items = lost.map((t) => this.deps.summarize(this.deps.registry.get(t.id) ?? t));
-    for (const item of items) this.shown.set(item.task.id, item.tail);
+    for (const item of items) this.shown.set(item.task.id, tailFingerprint(item.tail));
     for (const t of lost) this.deps.registry.dispatch(t.id, { type: "notify_status", status: "sent" });
     this.deps.sink.send({ items, redelivery: true }, { deliverAs: "nextTurn", triggerTurn: false });
   }
@@ -113,7 +125,7 @@ export class NotificationPolicy {
     if (tasks.length === 0) return;
     // Mark sent before sending: an ack (message_end) may arrive synchronously inside sink.send.
     const items = tasks.map((t) => this.deps.summarize(t));
-    for (const item of items) this.shown.set(item.task.id, item.tail);
+    for (const item of items) this.shown.set(item.task.id, tailFingerprint(item.tail));
     for (const t of tasks) this.deps.registry.dispatch(t.id, { type: "notify_status", status: "sent" });
     this.deps.sink.send({ items, redelivery: false }, { deliverAs: this.deps.config.delivery, triggerTurn: this.deps.config.wake });
   }
