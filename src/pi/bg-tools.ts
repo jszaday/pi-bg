@@ -77,7 +77,7 @@ async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
   if ("error" in b) return [];
   let lines = normalizeForDisplay(decoder.decode(b.bytes)).split("\n");
   if (start > 0) lines = lines.slice(1);
-  if (s.runtime.get(t.id)?.draining && lines[lines.length - 1] !== "") lines.pop(); // a half-written last line may still complete
+  if (s.runtime.get(logId(t))?.draining && lines[lines.length - 1] !== "") lines.pop(); // a half-written last line may still complete
   if (lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-n);
 }
@@ -153,7 +153,8 @@ async function readLog(s: Services, t: Task, stream: StreamName, since: number |
     const nl = bytes.indexOf(NL); // the window starts mid-line
     skip = nl < 0 ? bytes.length : nl + 1;
   }
-  if (more || !isTerminal(t) || s.runtime.get(t.id)?.draining) { // a draining task is not evicted, but the flag is read from s.runtime so the check does not depend on that
+  // The original task of an adopted group job is finished, so its log is complete unless the original still drains (the job keeps writing to it): a last line without a newline is real output only then.
+  if (more || (!isTerminal(t) && t.spec.adopted?.output !== "log") || s.runtime.get(logId(t))?.draining) {
     const cut = cutToLastNewline(bytes);
     if (cut.length > 0 || !more) bytes = cut;
   }

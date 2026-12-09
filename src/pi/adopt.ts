@@ -5,6 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ExitInfo, Leftover, ProcessHandle, Task, TaskId, TaskSpec, TimerHandle } from "../contract.js";
 import { AdoptionWindows, stopLeftover, WINDOW_TIMER_MS, type StopOutcome } from "../core/adopt.js";
 import { failure, leftoversStoppedText } from "../core/format.js";
+import type { TaskRegistry } from "../core/registry.js";
 import { createTailBuffer } from "../core/tail.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
 
@@ -22,25 +23,38 @@ const defaultSignal = (pid: number, signal: NodeJS.Signals): void => {
 
 const signalOf = (s: Services) => s.signalPid ?? defaultSignal;
 
-const windows = new WeakMap<Services, AdoptionWindows>();
-/** pids the stop policy took at a window close, per task: tells a late bg_adopt whether the process was really stopped. */
-const stopTaken = new WeakMap<Services, Set<string>>();
+/**
+ * Adoption state is keyed by the registry, not the Services object: with `lifecycle.keepOnReload` the next instance builds new Services around the same
+ * registry, and a kept task that exits later still opens its window through the old instance's Services. `current` is the instance that owns the window
+ * callbacks (config, UI); each instance claims it when it installs its hooks.
+ */
+interface Shared {
+  windows: AdoptionWindows;
+  current: Services;
+  /** pids the stop policy took at a window close, per task: tells a late bg_adopt whether the process was really stopped. */
+  stopTaken: Set<string>;
+}
+const shared = new WeakMap<TaskRegistry, Shared>();
 
-/** The adoption windows of this service set; the close handler applies the `leftovers` setting. */
-export function windowsFor(s: Services): AdoptionWindows {
-  const have = windows.get(s);
+function sharedFor(s: Services): Shared {
+  const have = shared.get(s.registry);
   if (have) return have;
-  const w = new AdoptionWindows(s.clock, (taskId, unclaimed, reported) => {
+  const state: Shared = { current: s, stopTaken: new Set(), windows: undefined as unknown as AdoptionWindows };
+  state.windows = new AdoptionWindows(s.clock, (taskId, unclaimed, reported) => {
+    const cur = state.current;
     // A leftover whose pid was never shown to the agent is never stopped: it had no chance to adopt it.
-    if (reported && s.config().leftovers === "stop") {
-      const taken = stopTaken.get(s) ?? new Set<string>();
-      stopTaken.set(s, taken);
-      for (const l of unclaimed) taken.add(`${taskId}:${l.pid}`);
-      void stopUnclaimed(s, taskId, unclaimed);
+    if (reported && cur.config().leftovers === "stop") {
+      for (const l of unclaimed) state.stopTaken.add(`${taskId}:${l.pid}`);
+      void stopUnclaimed(cur, taskId, unclaimed);
     }
   });
-  windows.set(s, w);
-  return w;
+  shared.set(s.registry, state);
+  return state;
+}
+
+/** The adoption windows shared by every instance around this registry; the close handler applies the `leftovers` setting of the current instance. */
+export function windowsFor(s: Services): AdoptionWindows {
+  return sharedFor(s).windows;
 }
 
 /**
@@ -76,19 +90,20 @@ async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[])
 
 /** The leftover report of `taskId` was put in front of the agent (built into a foreground result or a notification). */
 export function reportDelivered(s: Services, taskId: TaskId): void {
-  windows.get(s)?.markReported(taskId);
+  shared.get(s.registry)?.windows.markReported(taskId);
 }
 
 /** Turn boundaries close windows; shutdown drops them (every adopted task is stopped by the normal shutdown path, and unadopted leftovers are not touched then). */
 export function installAdoptionHooks(pi: ExtensionAPI, s: Services): void {
+  sharedFor(s).current = s; // a reload's new instance takes over the window callbacks
   pi.on("turn_start", () => {
-    windows.get(s)?.turnStart();
+    shared.get(s.registry)?.windows.turnStart();
   });
   pi.on("turn_end", () => {
-    windows.get(s)?.turnEnd();
+    shared.get(s.registry)?.windows.turnEnd();
   });
   pi.on("session_shutdown", () => {
-    windows.get(s)?.dispose();
+    shared.get(s.registry)?.windows.dispose();
   });
 }
 
@@ -122,7 +137,9 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
     return id === "same";
   };
   let fast = false; // after a signal the exit is expected soon: poll at the short interval even where a read is expensive
-  const interval = (): number => (fast ? ADOPT_POLL_MS : (s.identifyPollMs ?? ADOPT_POLL_MS));
+  // Short enough to land inside killBoundMs for any kill.termGraceMs (the bound is about 1.67 x the grace), long enough not to spin.
+  const fastMs = Math.max(10, Math.min(ADOPT_POLL_MS, Math.floor(s.config().kill.termGraceMs / 4)));
+  const interval = (): number => (fast ? fastMs : (s.identifyPollMs ?? ADOPT_POLL_MS));
   const poll = (): void => {
     pollTimer = undefined;
     stillSame();
@@ -136,7 +153,7 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
     fast = true;
     if (done) return;
     if (pollTimer !== undefined) s.clock.clearTimeout(pollTimer);
-    pollTimer = s.clock.setTimeout(poll, ADOPT_POLL_MS);
+    pollTimer = s.clock.setTimeout(poll, fastMs);
     unref(pollTimer);
   };
 
@@ -188,7 +205,7 @@ export function adoptLeftover(s: Services, id: TaskId, pid: number): AdoptResult
   const claim = w.claim(id, pid);
   if (!claim.ok) {
     if (claim.reason === "already_adopted") return refuse(failure("adopt_already", { pid, ...(claim.by !== undefined && { by: claim.by }) }));
-    if (claim.reason === "window_closed") return refuse(failure("adopt_window_closed", { id, pid, how: stopTaken.get(s)?.has(`${id}:${pid}`) ? "stopped" : s.config().leftovers === "stop" ? "unshown" : "running" }));
+    if (claim.reason === "window_closed") return refuse(failure("adopt_window_closed", { id, pid, how: sharedFor(s).stopTaken.has(`${id}:${pid}`) ? "stopped" : s.config().leftovers === "stop" ? "unshown" : "running" }));
     const reported = (orig.leftovers ?? []).map((l) => l.pid).join(", ") || "none";
     return refuse(failure("adopt_unknown_pid", { id, pid, reported }));
   }
