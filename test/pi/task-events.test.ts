@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import piBg from "../../src/index.js";
 import { createIdAllocator } from "../../src/core/ids.js";
 import { TaskRegistry } from "../../src/core/registry.js";
 import { installTaskEvents } from "../../src/pi/task-events.js";
+import { createTailBuffer } from "../../src/core/tail.js";
+import { keepForReload, takeKept } from "../../src/pi/reload-slot.js";
 import { FakeClock, FakePi } from "../fakes/index.js";
 import { w8Ctx, w8Spec } from "./w8-helpers.js";
 
@@ -80,4 +82,31 @@ describe("wiring in the extension", () => {
     await start(pi);
     expect(ask(pi)).toEqual({ v: 1, running: [] });
   });
+
+  it("answers nothing before session_start completes, and answers after (negative control)", async () => {
+    const pi = new FakePi();
+    piBg(pi.asExtensionAPI());
+    expect(ask(pi)).toBeUndefined();
+    await start(pi);
+    expect(ask(pi)).toEqual({ v: 1, running: [] });
+  });
+
+  it("shutdown with a running task publishes its ended event before the listeners are removed", async () => {
+    const alloc = createIdAllocator(0);
+    const registry = new TaskRegistry({ clock: new FakeClock(), ids: alloc });
+    const t = registry.create(w8Spec({ command: "sleep 99" }));
+    let exit!: () => void;
+    const exited = new Promise<void>((r) => { exit = r; });
+    const handle = { pid: 1, exited, kill: () => { registry.dispatch(t.id, { type: "exit", code: null, signal: "SIGTERM", at: 5 }); exit(); } };
+    keepForReload({ registry, runtime: new Map([[t.id, { tail: createTailBuffer(1024), timers: [], handle }]]) as never, reseed: () => {}, release: () => {} });
+    const pi = new FakePi();
+    piBg(pi.asExtensionAPI());
+    const seen: { kind: string; task: { id: string; state: string } }[] = [];
+    pi.events.on("pi-bg:task", (e) => seen.push(e as never));
+    await start(pi);
+    await pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
+    expect(seen.map((e) => [e.kind, e.task.id, e.task.state])).toEqual([["ended", t.id, "killed"]]);
+  });
 });
+
+afterEach(() => void takeKept());
