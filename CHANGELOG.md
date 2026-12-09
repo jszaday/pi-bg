@@ -7,6 +7,7 @@
 - Added: the `pi-bg:wake` event (`{v: 1, source?, reason?}` on `pi.events`) ends active `bg_wait` calls, so another extension can wake a waiting agent after queueing a message (for example a child agent's question). Pi's own queue does not report such messages (#4, partly; the Pi-side gap remains).
 - Added: when a task ends, pi-bg reports the processes that outlived it, both jobs still in the task's process group (started with `&`) and, best effort, descendants that left it (`setsid`, daemons), in the task's notification, in `bg_status` and in the `leftovers` field of the status result. Report only: nothing new is killed. Escaped processes are found by one shared sampler (every 2 seconds while a task runs), so quick double forks are missed; jobs in the group of a killed or timed-out task are not reported. Reads `/proc` on Linux and `ps` elsewhere; warns once if the process table is unreadable; a foreground command's result includes the report when the scan finishes within 250 ms (#40).
 - Fixed: a job a task starts with `&` no longer dies from SIGPIPE on its first write after the task exited; pi-bg keeps reading the task's pipes into its log until the job closes them or ends, the task is killed, or the session ends (#47).
+- Fixed: a rejected `drained` no longer leaves an unhandled rejection and still ends the drain, evicts and closes the log; finished tasks still draining now count toward the 50-task ring limit, so older rings are evicted and only over-limit draining ones are held until their drain ends (#50).
 
 ## 0.2.0 - 2026-11-10
 

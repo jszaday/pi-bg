@@ -12,16 +12,17 @@ const sc = (r: { structuredContent?: unknown }) => r.structuredContent as Record
 
 /** A runner whose tasks exit on demand and whose drain ends on demand (or on kill). */
 function drainRunner() {
-  const tasks: { sink: OutputSink; exit: (i?: ExitInfo) => void; endDrain: () => void; kills: string[] }[] = [];
+  const tasks: { sink: OutputSink; exit: (i?: ExitInfo) => void; endDrain: () => void; rejectDrain: (e: unknown) => void; kills: string[] }[] = [];
   const runner: ProcessRunner = {
     capabilities: { pid: true, splitStreams: true, gracefulTerm: true },
     start(_spec, sink): ProcessHandle {
       let exit!: (i: ExitInfo) => void;
       let endDrain!: () => void;
+      let rejectDrain!: (e: unknown) => void;
       const exited = new Promise<ExitInfo>((r) => (exit = r));
-      const drained = new Promise<void>((r) => (endDrain = r));
+      const drained = new Promise<void>((r, j) => { endDrain = r; rejectDrain = j; });
       const kills: string[] = [];
-      tasks.push({ sink, exit: (i = { code: 0, signal: null }) => exit(i), endDrain, kills });
+      tasks.push({ sink, exit: (i = { code: 0, signal: null }) => exit(i), endDrain, rejectDrain: (e) => rejectDrain(e), kills });
       return { pid: 20_000 + tasks.length, exited, drained, kill: (sig) => { kills.push(sig); endDrain(); } };
     },
   };
@@ -104,6 +105,56 @@ describe("startTask with a draining runner (#47)", () => {
     tasks[0].endDrain();
     await h.flush();
     expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
+  });
+
+  it("counts draining finished tasks in the retention limit: only older ones over it are evicted, a draining one when its drain ends (#50)", async () => {
+    const { h, tasks } = setup();
+    const total = MAX_FINISHED_RUNTIME + 10;
+    for (let i = 0; i < total; i++) {
+      const r = startTask(h.s, spec(`t${i}`));
+      if (!r.ok) throw new Error(r.message);
+      tasks[i].exit();
+      if (i < MAX_FINISHED_RUNTIME) tasks[i].endDrain(); // the newest 10 keep draining
+      await h.flush();
+    }
+    const rings = () => [...h.s.runtime.values()].filter((rt) => !rt.evicted).length;
+    expect(rings()).toBe(MAX_FINISHED_RUNTIME); // the 10 oldest drained ones were evicted; the draining ones are held back, not counted outside
+    expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
+    expect(h.s.runtime.get(`bg${total}`)?.evicted).toBeUndefined(); // negative control: a draining task's ring is kept
+    for (let i = MAX_FINISHED_RUNTIME; i < total; i++) tasks[i].endDrain();
+    await h.flush();
+    expect(rings()).toBe(MAX_FINISHED_RUNTIME);
+  });
+
+  it("a rejecting drain still clears draining, evicts and closes the log, with no unhandled rejection (#50)", async () => {
+    const { h, closes, tasks } = setup();
+    const unhandled: unknown[] = [];
+    const on = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", on);
+    try {
+      const first = startTask(h.s, spec("server"));
+      if (!first.ok) throw new Error(first.message);
+      const rejectDrain = tasks[0].rejectDrain;
+      tasks[0].exit();
+      await h.flush();
+      for (let i = 0; i < MAX_FINISHED_RUNTIME + 1; i++) {
+        const r = startTask(h.s, spec(`t${i}`));
+        if (!r.ok) throw new Error(r.message);
+        tasks[i + 1].exit();
+        tasks[i + 1].endDrain();
+        await h.flush();
+      }
+      expect(h.s.runtime.get("bg1")?.draining).toBe(true);
+      rejectDrain(new Error("pipe broke"));
+      await h.flush();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(h.s.runtime.get("bg1")?.draining).toBeUndefined();
+      expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
+      expect(closes).toContain("bg1");
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", on);
+    }
   });
 
   it("bg_output withholds a half-written last line of an exited task while it drains, and releases it afterwards", async () => {
