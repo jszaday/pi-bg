@@ -136,10 +136,10 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
     if (id === "gone" || id === "reused") finish();
     return id === "same";
   };
-  let fast = false; // after a signal the exit is expected soon: poll at the short interval even where a read is expensive
+  let fastUntil = 0; // after a signal the exit is expected soon: poll at the short interval until the kill attempt is over (about 2 x the grace), then go back to the normal one
   // Short enough to land inside killBoundMs for any kill.termGraceMs (the bound is about 1.67 x the grace), long enough not to spin.
   const fastMs = Math.max(10, Math.min(ADOPT_POLL_MS, Math.floor(s.config().kill.termGraceMs / 4)));
-  const interval = (): number => (fast ? fastMs : (s.identifyPollMs ?? ADOPT_POLL_MS));
+  const interval = (): number => (s.clock.now() < fastUntil ? fastMs : (s.identifyPollMs ?? ADOPT_POLL_MS));
   const poll = (): void => {
     pollTimer = undefined;
     stillSame();
@@ -150,7 +150,7 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
   pollTimer = s.clock.setTimeout(poll, interval());
   unref(pollTimer);
   const speedUp = (): void => {
-    fast = true;
+    fastUntil = s.clock.now() + 2 * s.config().kill.termGraceMs;
     if (done) return;
     if (pollTimer !== undefined) s.clock.clearTimeout(pollTimer);
     pollTimer = s.clock.setTimeout(poll, fastMs);
