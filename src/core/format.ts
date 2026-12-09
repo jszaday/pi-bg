@@ -129,12 +129,14 @@ function exitText(t: TaskSummary): string {
  */
 export function leftoversText(list: Leftover[] | undefined, id?: TaskId): string {
   if (!list || list.length === 0) return "";
-  const lines = list.map(
-    (l) =>
-      `  pid ${l.pid} (${l.kind === "group" ? "in the task's process group; killed at session end" : "left the process group; survives bg_kill and shutdown"}): ${truncate(l.command, 80)}`,
-  );
-  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn (for a job in the group, bg_output on the adopted task reads the original task's log, which keeps receiving what the job prints while it holds that task's stdout or stderr); otherwise `;
-  return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
+  const lines = list.map((l) => `  pid ${l.pid} (${l.kind}): ${truncate(l.command, 80)}`);
+  // One legend per kind present instead of the explanation on every pid (#52).
+  const legend = [
+    list.some((l) => l.kind === "group") ? "group: still in the task's process group, killed at session end" : "",
+    list.some((l) => l.kind === "escaped") ? "escaped: left the process group, survives bg_kill and shutdown" : "",
+  ].filter((x) => x !== "").join("; ");
+  const adopt = id === undefined ? "" : `adopt one as a background task with bg_adopt (id ${id} and the pid) until the end of your next turn, or `;
+  return `${list.length} process(es) outlived the task (${legend}):\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
 }
 
 /** Operator notice after the `stop` policy ended unadopted leftovers (issue #46). */

@@ -286,6 +286,12 @@ describe("bash tool: failures", () => {
     expect(text((await call({ command: "b", run_in_background: true }, { id: "c2" })) as never)).toBe("handoff bg2 requested");
   });
 
+  it("an adopted task does not use up the first handoff's reminder (#52)", async () => {
+    const { env, call } = setup();
+    env.s.registry.create({ command: "sleep 9", cwd: "/", hardTimeoutMs: null, bgTimeoutMs: null, notify: "done", startInBackground: true, adopted: { from: "bg0", output: "unavailable" } });
+    expect(text((await call({ command: "b", run_in_background: true }, { id: "c2" })) as never)).toBe("handoff bg2 requested");
+  });
+
   it("log open error: runs ring-only and flags log_degraded", async () => {
     const { env, call } = setup();
     env.logs.failNextOpen("read-only fs");
@@ -356,7 +362,7 @@ describe("bash tool: leftovers of a foreground command (#40)", () => {
     expect(text(r as never)).toContain("hi\n");
     expect(text(r as never)).toContain("1 process(es) outlived the task");
     expect(text(r as never)).toContain("sleep 300");
-    expect(text(r as never)).toContain("bg_adopt with id bg1");
+    expect(text(r as never)).toContain("bg_adopt (id bg1 and the pid)");
     expect(windowsFor(env.s).isReported("bg1")).toBe(true); // the pid was in the result: a stop policy may act after the agent's next turn (#46)
   });
 
