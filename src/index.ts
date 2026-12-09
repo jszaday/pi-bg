@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-  createFsLogStore, createOwnSpawnRunner, createPiOpsRunner, createReaper, piShellEnv, resolveBaseDir, resolveShell, systemClock,
+  createFsLogStore, createOwnSpawnRunner, createPiOpsRunner, createProcScan, createReaper, piShellEnv, resolveBaseDir, resolveShell, systemClock,
 } from "./adapters/index.js";
 import type { BgConfig, LogStore, ProcessRunner, TaskId } from "./contract.js";
 import { DEFAULT_CONFIG } from "./core/config.js";
@@ -157,6 +157,7 @@ export default function piBg(pi: ExtensionAPI): void {
     ui,
     sessionId,
     reaper: createReaper(),
+    procs: createProcScan(),
   };
 
   registerFlags(pi);

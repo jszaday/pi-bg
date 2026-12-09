@@ -34,6 +34,14 @@ export const WireTaskSummarySchema = Type.Object(
     log_path: Type.Optional(Type.String()),
     log_degraded: Type.Boolean(),
     last_lines: Type.Optional(Type.Array(Type.String())),
+    leftovers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          { pid: Type.Number(), start: Type.String(), pgid: Type.Number(), kind: Type.Union([Type.Literal("group"), Type.Literal("escaped")]), command: Type.String() },
+          strict,
+        ),
+      ),
+    ),
   },
   strict,
 );

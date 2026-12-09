@@ -83,7 +83,14 @@ export function reduce(task: Task, ev: TaskEvent): { task: Task; applied: boolea
     case "exit": {
       const state = task.killCause !== undefined ? "killed" : task.hardTimeoutFired ? "timed_out" : "exited";
       return {
-        task: { ...task, state, endedAt: ev.at, exitCode: ev.code, signal: ev.signal },
+        task: {
+          ...task,
+          state,
+          endedAt: ev.at,
+          exitCode: ev.code,
+          signal: ev.signal,
+          ...(ev.leftovers !== undefined && ev.leftovers.length > 0 && { leftovers: ev.leftovers }),
+        },
         applied: true,
       };
     }

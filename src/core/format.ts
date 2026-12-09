@@ -4,6 +4,7 @@
 
 import type {
   HandoffReason,
+  Leftover,
   MonitorBatch,
   NotificationBatch,
   NotifyLevel,
@@ -107,6 +108,16 @@ function exitText(t: TaskSummary): string {
   if (t.exitCode !== undefined && t.exitCode !== null) return `exited with code ${t.exitCode}`;
   if (t.signal) return `exited on signal ${t.signal}`;
   return "exited";
+}
+
+/** Report of processes that outlived a task (issue #40); empty string when there are none. */
+export function leftoversText(list: Leftover[] | undefined): string {
+  if (!list || list.length === 0) return "";
+  const lines = list.map(
+    (l) =>
+      `  pid ${l.pid} (${l.kind === "group" ? "in the task's process group; killed at session end" : "left the process group; survives bg_kill and shutdown"}): ${truncate(l.command, 80)}`,
+  );
+  return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: stop them with kill <pid> if unwanted.`;
 }
 
 function notifyText(level: NotifyLevel): string {
@@ -236,6 +247,7 @@ export function summaryText(list: TaskSummary[], detailTail?: string[], page?: S
     if (t.pid !== undefined) head.push(`pid ${t.pid}.`);
     if (t.logPath) head.push(`Log: ${t.logPath}.`);
     if (t.logDegraded) head.push("Log writing failed; the output below is the in-memory tail only.");
+    if (t.leftovers) head.push(leftoversText(t.leftovers));
     const body = detailTail.length > 0 ? detailTail.join("\n") : "No output yet.";
     return `${head.join("\n")}\n${body}`;
   }
@@ -243,7 +255,7 @@ export function summaryText(list: TaskSummary[], detailTail?: string[], page?: S
   for (const t of list) {
     rows.push([
       t.id,
-      t.state,
+      t.leftovers?.length ? `${t.state} (+${t.leftovers.length} left)` : t.state,
       formatRuntime(t.runtimeS),
       t.exitCode !== undefined && t.exitCode !== null ? String(t.exitCode) : t.signal ? t.signal : "-",
       t.notify,
@@ -351,7 +363,8 @@ export function notificationText(b: NotificationBatch): string {
     const line = `${name} ${outcomeText(t)} after ${formatRuntime(t.runtimeS)}.`;
     const tail = item.tail.length > 0 ? item.tail.map((l) => `    ${l}`).join("\n") : "    (no output)";
     const log = t.logPath ? `Log: ${t.logPath}. ` : "";
-    return `${line}\n${tail}\n${log}Use bg_output with id ${t.id} for more.`;
+    const left = leftoversText(t.leftovers);
+    return `${line}\n${tail}\n${left ? `${left}\n` : ""}${log}Use bg_output with id ${t.id} for more.`;
   });
   return [head, ...blocks].join("\n");
 }
