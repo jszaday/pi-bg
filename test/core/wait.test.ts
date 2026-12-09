@@ -24,10 +24,13 @@ const exitEv: TaskEvent = { type: "exit", code: 0, signal: null, at: 0 };
 
 // wire=false: the registry changes state but the coordinator never sees the event
 // (used to prove the release-time re-check).
-function setup(confirm: () => boolean | undefined = () => undefined, opts: { maxWaitMs?: number; wire?: boolean } = {}) {
+function setup(confirm: () => boolean | undefined = () => undefined, opts: { maxWaitMs?: number; wire?: boolean; gated?: boolean } = {}) {
   const clock = new FakeClock();
   const reg = new Reg(clock);
-  const w = new WaitCoordinator({ clock, registry: reg, maxWaitMs: opts.maxWaitMs ?? 3_600_000, confirmQueued: () => confirm() });
+  // gated: confirm() is consulted only after onUserMessage(), i.e. the queue is empty until the message arrives.
+  let gate = opts.gated !== true;
+  const w = new WaitCoordinator({ clock, registry: reg, maxWaitMs: opts.maxWaitMs ?? 3_600_000, confirmQueued: () => (gate ? confirm() : false) });
+  if (opts.gated === true) { const orig = w.onUserMessage.bind(w); w.onUserMessage = () => { gate = true; orig(); }; }
   if (opts.wire !== false) reg.subscribe((t, ev, applied) => w.onTaskEvent(t, ev, applied));
   const finishTask = (id: string, state: Task["state"] = "exited") => { reg.end(id, state); };
   return { clock, reg, w, finishTask };
@@ -135,7 +138,7 @@ describe("any versus all", () => {
 
 describe("user message release (confirmQueued rule)", () => {
   it.each([[true], [undefined]])("releases at 50 ms, not earlier, when confirmQueued is %s", async (c) => {
-    const { w, reg, clock } = setup(() => c as boolean | undefined);
+    const { w, reg, clock } = setup(() => c as boolean | undefined, { gated: true });
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     clock.advance(100);
@@ -149,7 +152,7 @@ describe("user message release (confirmQueued rule)", () => {
   it("when confirmQueued keeps returning false, releases at 250 ms, polling every 25 ms", async () => {
     const calls: number[] = [];
     const ref: { clock?: FakeClock } = {};
-    const { w, reg, clock } = setup(() => { calls.push(ref.clock!.now()); return false; });
+    const { w, reg, clock } = setup(() => { calls.push(ref.clock!.now()); return false; }, { gated: true });
     ref.clock = clock;
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
@@ -183,23 +186,25 @@ describe("user message release (confirmQueued rule)", () => {
     expect(res()).toMatchObject({ reason: "user_message", waitedMs: 40 });
   });
   it("a second message does not restart the timeline; a message with no active wait is ignored", async () => {
-    const { w, reg, clock } = setup(() => true);
+    let queued = false;
+    const { w, reg, clock } = setup(() => queued, { gated: true });
     w.onUserMessage(); // nothing active: no effect, no timers
     expect(clock.pending()).toBe(0);
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
+    queued = true;
     w.onUserMessage();
     clock.advance(30);
     w.onUserMessage();
     clock.advance(20); await flush();
     expect(res()).toMatchObject({ reason: "user_message", waitedMs: 50 });
-    // a message that came before a later wait does not release it
+    queued = false; // Pi delivered it; a message that came before a later wait does not release it
     const later = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     clock.advance(1000); await flush();
     expect(later()).toBeUndefined();
   });
   it("applies to every active wait", async () => {
-    const { w, reg, clock } = setup(() => true);
+    const { w, reg, clock } = setup(() => true, { gated: true });
     reg.add("bg1"); reg.add("bg2");
     const a = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     const b = settled(w.wait({ ids: ["bg2"], mode: "all", timeoutMs: 5000 }, undefined));
@@ -211,7 +216,7 @@ describe("user message release (confirmQueued rule)", () => {
 
 describe("tie-breaks and races (finished wins)", () => {
   it("a task ending during the settle window yields finished, not user_message", async () => {
-    const { w, reg, clock, finishTask } = setup(() => true);
+    const { w, reg, clock, finishTask } = setup(() => true, { gated: true });
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     w.onUserMessage();
@@ -221,7 +226,7 @@ describe("tie-breaks and races (finished wins)", () => {
     expect(clock.pending()).toBe(0);
   });
   it("simultaneous finish and user message at the release instant: finished wins even if the event was missed", async () => {
-    const { w, reg, clock } = setup(() => true, { wire: false });
+    const { w, reg, clock } = setup(() => true, { wire: false, gated: true });
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     w.onUserMessage();
@@ -241,7 +246,7 @@ describe("tie-breaks and races (finished wins)", () => {
     expect(a()!.reason).toBe("finished");
   });
   it("negative control: the same race with the task still running yields user_message", async () => {
-    const { w, reg, clock } = setup(() => true);
+    const { w, reg, clock } = setup(() => true, { gated: true });
     reg.add("bg1");
     const res = settled(w.wait({ ids: ["bg1"], mode: "any", timeoutMs: 5000 }, undefined));
     w.onUserMessage(); clock.advance(50); await flush();
@@ -261,5 +266,56 @@ describe("activeWaitIds", () => {
     expect(w.activeWaitIds().sort()).toEqual(["bg1", "bg2"]);
     finishTask("bg1"); await flush();
     expect(w.activeWaitIds()).toEqual([]);
+  });
+});
+
+describe("WaitCoordinator pending-message check (#19, #4)", () => {
+  it("ends at once when Pi already has a queued message at wait start", async () => {
+    const { w, reg } = setup(() => true);
+    reg.add("bg1");
+    expect(await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).toMatchObject({ reason: "user_message", waitedMs: 0 });
+  });
+
+  it("releases within one poll when a message is queued mid-wait without any input event", async () => {
+    let pending = false;
+    const { w, reg, clock } = setup(() => pending);
+    reg.add("bg1");
+    const p = settled(w.wait({ mode: "any", timeoutMs: 60_000 }, undefined));
+    clock.advance(499);
+    await flush();
+    expect(p()).toBeUndefined();
+    pending = true;
+    clock.advance(1);
+    await flush();
+    expect(p()?.reason).toBe("user_message");
+    expect(clock.pending()).toBe(0); // poll and timeout timers are cleared
+  });
+
+  it("keeps waiting when confirmQueued is false or unknown (negative control)", async () => {
+    for (const v of [false, undefined]) {
+      const { w, reg, clock } = setup(() => v);
+      reg.add("bg1");
+      const p = settled(w.wait({ mode: "any", timeoutMs: 5_000 }, undefined));
+      clock.advance(4_999);
+      await flush();
+      expect(p()).toBeUndefined();
+      clock.advance(1);
+      await flush();
+      expect(p()?.reason).toBe("timeout");
+    }
+  });
+
+  it("onWake ends active waits at once; with none active it is remembered until turn_start", async () => {
+    const { w, reg } = setup();
+    reg.add("bg1");
+    const p = settled(w.wait({ mode: "any", timeoutMs: 60_000 }, undefined));
+    w.onWake();
+    await flush();
+    expect(p()?.reason).toBe("user_message");
+    w.onWake(); // none active
+    expect((await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).reason).toBe("user_message");
+    w.clearQueuedUserMessage();
+    const { clock } = setup();
+    expect(clock.pending()).toBe(0);
   });
 });

@@ -143,7 +143,7 @@ describe("session_shutdown", () => {
     await start(x);
     const t = w8Task(x.h);
     const p = x.h.s.waits.wait({ ids: [t.id], mode: "any", timeoutMs: 60_000 }, undefined);
-    expect(x.h.clock.pending()).toBe(1);
+    expect(x.h.clock.pending()).toBe(2); // timeout + pending-message poll
     await x.pi.emit("session_shutdown", { type: "session_shutdown", reason: "quit" });
     expect((await p).reason).toBe("aborted");
     expect(x.h.clock.pending()).toBe(0);

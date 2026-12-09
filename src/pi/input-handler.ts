@@ -13,6 +13,14 @@ export function installInputHandler(pi: ExtensionAPI, s: Services): void {
     }
     return { action: "continue" as const };
   });
+  // `pi-bg:wake` (DESIGN section 8.5): any extension emits it right after queueing a message for the agent. Unknown `v` is ignored; never throws.
+  pi.events?.on("pi-bg:wake", (data: unknown) => {
+    try {
+      if (typeof data === "object" && data !== null && (data as { v?: unknown }).v === 1) s.waits.onWake();
+    } catch {
+      // a bad payload or handler must not break the emitter
+    }
+  });
   // The queued message is delivered at the start of the next turn, so a bg_wait after that point must wait normally.
   pi.on("turn_start", () => {
     s.waits.clearQueuedUserMessage();

@@ -30,7 +30,7 @@ export function w8Services(over: { config?: Partial<BgConfig>; sink?: Notificati
   });
   const fakeMonitorSink = new FakeMonitorSink();
   const monitors = new MonitorPolicy({ clock, config: config.notify, sink: over.monitorSink ?? fakeMonitorSink });
-  const waits = new WaitCoordinator({ clock, registry, maxWaitMs: 1000, confirmQueued: () => true });
+  const waits = new WaitCoordinator({ clock, registry, maxWaitMs: 1000, confirmQueued: () => undefined });
   registry.subscribe((t, ev, applied) => {
     monitors.onTaskEvent(t, ev, applied);
     notify.onTaskEvent(t, ev, applied);

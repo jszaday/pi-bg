@@ -15,6 +15,7 @@ interface ActiveWait {
   startedAt: number;
   timer?: TimerHandle;
   settleTimer?: TimerHandle;
+  pendingTimer?: TimerHandle;
   userMessageAt?: number;
   finish(reason: WaitReason): void;
   check(): boolean; // finish condition met right now
@@ -24,6 +25,7 @@ export class WaitCoordinator {
   private readonly active = new Set<ActiveWait>();
   private readonly queueSettleMs: number;
   private readonly queueMaxMs: number;
+  private readonly pendingPollMs: number;
   private userMessageQueued = false;
 
   constructor(
@@ -33,11 +35,13 @@ export class WaitCoordinator {
       maxWaitMs: number;
       queueSettleMs?: number;
       queueMaxMs?: number;
+      pendingPollMs?: number;
       confirmQueued: () => boolean | undefined;
     },
   ) {
     this.queueSettleMs = deps.queueSettleMs ?? 50;
     this.queueMaxMs = deps.queueMaxMs ?? 250;
+    this.pendingPollMs = deps.pendingPollMs ?? 500;
   }
 
   wait(req: WaitRequest, signal: AbortSignal | undefined): Promise<WaitResult> {
@@ -57,6 +61,9 @@ export class WaitCoordinator {
     if (signal?.aborted) return Promise.resolve(done("aborted"));
     if (this.userMessageQueued) return Promise.resolve(done("user_message")); // queued before this wait began
 
+    // Pi's queue already holds a steer or follow-up (the user's, or one an extension queued before this tool call).
+    if (this.deps.confirmQueued() === true) return Promise.resolve(done("user_message"));
+
     const timeoutMs = this.clampTimeout(req.timeoutMs);
     if (timeoutMs <= 0) return Promise.resolve(done("timeout"));
 
@@ -71,6 +78,7 @@ export class WaitCoordinator {
           this.active.delete(w);
           if (w.timer !== undefined) clock.clearTimeout(w.timer);
           if (w.settleTimer !== undefined) clock.clearTimeout(w.settleTimer);
+          if (w.pendingTimer !== undefined) clock.clearTimeout(w.pendingTimer);
           signal?.removeEventListener("abort", onAbort);
           resolve(done(isDone() ? "finished" : reason));
         },
@@ -78,6 +86,15 @@ export class WaitCoordinator {
       const onAbort = () => w.finish("aborted");
       signal?.addEventListener("abort", onAbort, { once: true });
       w.timer = clock.setTimeout(() => w.finish("timeout"), timeoutMs);
+      // Low-frequency check for messages queued by anything (extensions included) without an `input` event.
+      const pollPending = (): void => {
+        w.pendingTimer = clock.setTimeout(() => {
+          if (!this.active.has(w)) return;
+          if (this.deps.confirmQueued() === true) w.finish("user_message");
+          else pollPending();
+        }, this.pendingPollMs);
+      };
+      pollPending();
       this.active.add(w);
     });
   }
@@ -110,6 +127,16 @@ export class WaitCoordinator {
       };
       step(Math.min(this.queueSettleMs, this.queueMaxMs));
     }
+  }
+
+  // Another extension queued a message for the agent (`pi-bg:wake`, DESIGN section 8.5). Active waits end at once: the sender
+  // emits after queueing. With no wait active it is remembered like a user message, until the next turn starts.
+  onWake(): void {
+    if (this.active.size === 0) {
+      this.userMessageQueued = true;
+      return;
+    }
+    for (const w of [...this.active]) w.finish("user_message");
   }
 
   // A user message was queued while no wait was active. Waits that start before the next turn begins end at once, because

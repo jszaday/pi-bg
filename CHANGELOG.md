@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Added: pi-bg publishes task lifecycle events (`pi-bg:task`: started, backgrounded, ended) and answers a running-task query (`pi-bg:query`) on Pi's shared event bus `pi.events`, so other extensions such as pi-pelegate can tell whether background tasks are running; the query is not answered when pi-bg is disabled or inactive (DESIGN section 18, #39).
+- Fixed: `bg_wait` now ends with `user_message` when Pi already holds a queued steer or follow-up at wait start, and notices one queued mid-wait within 500 ms, even with no `input` event (#19). A notification pi-bg queued for another task can end a wait the same way.
+- Added: the `pi-bg:wake` event (`{v: 1, source?, reason?}` on `pi.events`) ends active `bg_wait` calls, so another extension can wake a waiting agent after queueing a message (for example a child agent's question). Pi's own queue does not report such messages (#4, partly; the Pi-side gap remains).
 
 ## 0.2.0 - 2026-11-10
 

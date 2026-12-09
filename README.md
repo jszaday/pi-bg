@@ -14,7 +14,7 @@ Requirements: Pi (`pi-coding-agent`) 1.5.1, the version it is tested against; No
 
 - `ctrl+b` moves a running `bash` command to the background (the key is rebindable).
 - A command can start in the background directly.
-- `bg_wait` blocks the agent until a task ends, and is interrupted when a new steering message arrives, so the user is never locked out.
+- `bg_wait` blocks the agent until a task ends, and is interrupted when a new steering message arrives, so the user is never locked out. Other extensions that queue messages for the agent can also interrupt it by emitting `pi-bg:wake` on `pi.events` (see DESIGN.md section 8.5).
 - Optional notifications to the agent when a task completes or fails.
 - Queries for status, output and tail, including runtime and separate stdout and stderr.
 - `bg_timeout`: a foreground command that runs longer than this moves to the background automatically. Default 30 s, overridable per call.
