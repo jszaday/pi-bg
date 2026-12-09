@@ -62,6 +62,8 @@ export function reduce(task: Task, ev: TaskEvent): { task: Task; applied: boolea
   if (ev.type === "leftovers") {
     return ev.leftovers.length === 0 ? NO_CHANGE(task) : { task: { ...task, leftovers: ev.leftovers }, applied: true };
   }
+  // Output keeps counting after the end: a job left in the group can still write while the runner drains the pipes (#47).
+  if (ev.type === "output") return { task: { ...task, totalBytes: task.totalBytes + Math.max(0, ev.bytes) }, applied: true };
   if (isTerminal(task)) return NO_CHANGE(task);
 
   switch (ev.type) {
@@ -71,8 +73,6 @@ export function reduce(task: Task, ev: TaskEvent): { task: Task; applied: boolea
         task: { ...task, state: "background", handoffAt: ev.at, handoffReason: ev.reason },
         applied: true,
       };
-    case "output":
-      return { task: { ...task, totalBytes: task.totalBytes + Math.max(0, ev.bytes) }, applied: true };
     case "pid":
       return task.pid === ev.pid ? NO_CHANGE(task) : { task: { ...task, pid: ev.pid }, applied: true };
     case "log_path":

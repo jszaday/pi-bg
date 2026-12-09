@@ -62,7 +62,7 @@ async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
   const rt = liveRuntime(s, t.id);
   if (rt) {
     const lines = rt.tail.lines(n);
-    const partial = isTerminal(t) ? rt.tail.partial() : "";
+    const partial = isTerminal(t) && !rt.draining ? rt.tail.partial() : "";
     return (partial ? [...lines, partial] : lines).slice(-n);
   }
   if (t.logPath === undefined || t.logDegraded) return [];
@@ -148,7 +148,7 @@ async function readLog(s: Services, t: Task, stream: StreamName, since: number |
     const nl = bytes.indexOf(NL); // the window starts mid-line
     skip = nl < 0 ? bytes.length : nl + 1;
   }
-  if (more || !isTerminal(t)) {
+  if (more || !isTerminal(t) || liveRuntime(s, t.id)?.draining) {
     const cut = cutToLastNewline(bytes);
     if (cut.length > 0 || !more) bytes = cut;
   }
@@ -163,7 +163,7 @@ function readRing(s: Services, t: Task, since: number | undefined): Read {
   const total = rt?.tail.totalBytes() ?? t.totalBytes;
   if (!rt || (since !== undefined && since >= total)) return { lines: [], nextCursor: total, totalBytes: total, truncated: false, fromLog: false };
   const lines = rt.tail.lines(Number.MAX_SAFE_INTEGER);
-  const partial = isTerminal(t) ? rt.tail.partial() : "";
+  const partial = isTerminal(t) && !rt.draining ? rt.tail.partial() : "";
   return { lines: partial ? [...lines, partial] : lines, nextCursor: total, totalBytes: total, truncated: false, fromLog: false };
 }
 

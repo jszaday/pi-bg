@@ -32,6 +32,8 @@ export interface TaskRuntime {
   onOutput?: (chunk: Uint8Array) => void;
   /** Set by evictFinished: the output ring was released; readers answer from the log instead. The handle stays (shutdown still signals a job left in the group). */
   evicted?: true;
+  /** True while the runner still delivers output after the task ended (`ProcessHandle.drained` pending, #47): a half-written last line may still complete. */
+  draining?: true;
 }
 
 /** How many finished tasks keep their output ring in memory; older ones are evicted and read from the log (DESIGN section 12). */

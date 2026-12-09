@@ -68,12 +68,13 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     s.registry.dispatch(id, { type: "log_path", path: opened.path });
   }
 
+  const log = rt.log; // eviction clears rt.log; the sink and the drain's close keep using this one (#47)
   const sink = (chunk: Uint8Array, stream: "stdout" | "stderr" | "combined"): void => {
     rt.tail.push(chunk);
     rt.onOutput?.(chunk);
-    if (rt.log) {
-      rt.log.write(chunk, stream);
-      if (rt.log.degraded !== null) degrade(rt.log.degraded);
+    if (log) {
+      log.write(chunk, stream);
+      if (log.degraded !== null) degrade(log.degraded);
     }
     s.registry.dispatch(id, { type: "output", bytes: chunk.byteLength, at: s.clock.now() });
     hooks.onData?.(chunk);
@@ -153,7 +154,10 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
     }
   };
 
-  const log = rt.log; // eviction clears rt.log; the drain below still closes this one
+  if (handle.drained) {
+    rt.draining = true;
+    void handle.drained.then(() => { delete rt.draining; });
+  }
   void handle.exited.then(async (info) => {
     clearTimers();
     // The reaper keeps watching: a job started with `&` can outlive the task in its group (#18), and the watcher exits by itself once the group is empty.
