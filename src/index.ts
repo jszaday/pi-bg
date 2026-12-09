@@ -158,7 +158,8 @@ export default function piBg(pi: ExtensionAPI): void {
     sessionId,
     reaper: createReaper(),
     procs: createProcScan(),
-    pidAlive,
+    // Where the scan reports session ids (Linux) the exit scan always runs: a same-session job in another group is found only by it.
+    ...(process.platform !== "linux" && { pidAlive }),
   };
 
   registerFlags(pi);
