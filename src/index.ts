@@ -26,6 +26,7 @@ import { createMonitorSink, createNotificationSink, installNotifyHandlers } from
 import { keepForReload, takeKept } from "./pi/reload-slot.js";
 import { registerMonitorRenderer, registerNotificationRenderer } from "./pi/renderer.js";
 import type { Services, TaskRuntime } from "./pi/runtime.js";
+import { installTaskEvents } from "./pi/task-events.js";
 import { createUi } from "./pi/ui.js";
 
 const NOTIFICATION_TAIL_LINES = 10;
@@ -187,4 +188,10 @@ export default function piBg(pi: ExtensionAPI): void {
     ownPath: fileURLToPath(import.meta.url),
   });
   s.inactiveReason = lifecycle.inactiveReason;
+
+  // Event bus bridge (DESIGN section 18). Installed now, not at session_start, so a consumer that queries early finds it; a shutdown removes it (a reload re-runs this factory) and a later session_start in the same instance installs it again.
+  const installEvents = () => installTaskEvents(pi, { registry, active: () => config.enabled && lifecycle.inactiveReason() === undefined });
+  let uninstallEvents: (() => void) | undefined = installEvents();
+  pi.on("session_start", () => { uninstallEvents ??= installEvents(); });
+  pi.on("session_shutdown", () => { uninstallEvents?.(); uninstallEvents = undefined; });
 }

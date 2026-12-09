@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added: pi-bg publishes task lifecycle events (`pi-bg:task`: started, backgrounded, ended) and answers a running-task query (`pi-bg:query`) on Pi's shared event bus `pi.events`, so other extensions such as pi-pelegate can tell whether background tasks are running; the query is not answered when pi-bg is disabled or inactive (DESIGN section 18, #39).
+
 ## 0.2.0 - 2026-11-10
 
 - Changed: the npm package is named `@jszaday/pi-bg`, because npm rejected `pi-bg` as too similar to the existing package `ping`; install with `pi install npm:@jszaday/pi-bg`. The git source and the extension itself are unchanged.

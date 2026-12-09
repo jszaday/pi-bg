@@ -14,6 +14,7 @@ export class TaskRegistry {
   private readonly ids: { next(): TaskId; readonly seed?: number };
   private readonly tasks = new Map<TaskId, Task>();
   private readonly listeners = new Set<Listener>();
+  private readonly createListeners = new Set<(t: Task) => void>();
   private readonly queue: { t: Task; ev: TaskEvent; applied: boolean }[] = [];
   private draining = false;
 
@@ -26,7 +27,22 @@ export class TaskRegistry {
   create(spec: TaskSpec): Task {
     const t = newTask(this.ids.next(), spec, this.clock.now());
     this.tasks.set(t.id, t);
+    for (const fn of [...this.createListeners]) {
+      try {
+        fn(t);
+      } catch {
+        // an observer must not break task creation
+      }
+    }
     return t;
+  }
+
+  /** Observes each task right after create(); a throwing observer is ignored. Returns the unsubscribe. */
+  subscribeCreate(fn: (t: Task) => void): () => void {
+    this.createListeners.add(fn);
+    return () => {
+      this.createListeners.delete(fn);
+    };
   }
 
   get(id: TaskId): Task | undefined {
