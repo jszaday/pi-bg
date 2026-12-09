@@ -91,6 +91,13 @@ describe("reduce: transitions", () => {
     expect(t).toMatchObject({ totalBytes: 15, pid: 42 });
     expect(reduce(t, { type: "pid", pid: 42 }).applied).toBe(false);
   });
+  it("keeps counting output after the task ended (#47)", () => {
+    let t = reduce(newTask("bg1", spec(), 0), { type: "output", bytes: 3, at: 1 }).task;
+    t = reduce(t, exit()).task;
+    const r = reduce(t, { type: "output", bytes: 4, at: 9 });
+    expect(r.applied).toBe(true);
+    expect(r.task).toMatchObject({ state: "exited", totalBytes: 7 });
+  });
   it("log_path sets logPath once; same path is not applied; ignored after the end", () => {
     const t0 = newTask("bg1", spec(), 0);
     const r = reduce(t0, { type: "log_path", path: "/tmp/bg1.log" });
@@ -199,7 +206,7 @@ describe("reduce: properties (seeded random event sequences)", () => {
     });
   };
 
-  it("terminal states absorb: after the first terminal state, state and exit data never change", () => {
+  it("terminal states absorb: after the first terminal state, state and exit data never change (only output bytes still count, #47)", () => {
     for (const seq of sequences(1)) {
       let t = newTask("bg1", spec({ startInBackground: seq.length % 2 === 0 }), 0);
       let frozen: Task | undefined;
@@ -210,9 +217,8 @@ describe("reduce: properties (seeded random event sequences)", () => {
           expect(r.task.exitCode).toBe(frozen.exitCode);
           expect(r.task.signal).toBe(frozen.signal);
           expect(r.task.endedAt).toBe(frozen.endedAt);
-          expect(r.task.totalBytes).toBe(frozen.totalBytes);
           expect(r.task.killCause).toBe(frozen.killCause);
-          if (ev.type !== "notify_status" && ev.type !== "log_degraded") expect(r.applied).toBe(false);
+          if (ev.type !== "notify_status" && ev.type !== "log_degraded" && ev.type !== "output") expect(r.applied).toBe(false);
         }
         t = r.task;
         if (!frozen && isTerminal(t)) frozen = t;
@@ -255,7 +261,7 @@ describe("reduce: properties (seeded random event sequences)", () => {
     }
   });
 
-  it("totalBytes never decreases and equals the sum of applied output before the end", () => {
+  it("totalBytes never decreases and equals the sum of applied output, also after the end (#47)", () => {
     for (const seq of sequences(4)) {
       let t = newTask("bg1", spec(), 0);
       let sum = 0;
