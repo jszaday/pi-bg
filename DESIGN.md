@@ -439,4 +439,36 @@ These are accepted gaps that cannot be closed inside this repository, or are not
 - **No standalone start tool** (formerly #9). Background starts go through `bash` with `run_in_background`, which needs pi-bg to own `bash`. If another extension owns `bash`, pi-bg cannot start background tasks. Not addressed because no such conflict has been reported. Reopen when a user reports another extension owning `bash`; then register a `bg_start` tool only in that case.
 - **No persistence across resume, `/new`, fork or Pi processes** (formerly #2, option 2). Only `/reload` can keep tasks (`lifecycle.keepOnReload`, section 12); every other session shutdown kills all tasks, and ids in a resumed transcript refer to dead tasks. Not built on purpose: tasks that outlive their Pi process conflict with the no-orphans guarantee (section 12). Reopen when a user needs cross-process persistence, together with a security review of ownership and cleanup of the surviving processes.
 
+## 18. Events for other extensions (contract v1)
+
+pi-bg publishes task lifecycle events and answers a running-task query on Pi's shared in-process event bus `pi.events` (a synchronous Node `EventEmitter`, one bus per Pi process), so another extension can tell whether background tasks are still running (first consumer: pi-pelegate, which must not treat a child agent as finished while its tasks run). There is no import between extensions: each side keeps its own copy of these types and tests against this shape. The pure mapping is `src/core/task-events.ts`; the bus wiring is `src/pi/task-events.ts`.
+
+```ts
+type BgTaskSnapshot = {
+  id: string;              // "bg3"
+  command: string;
+  state: "foreground" | "background" | "exited" | "killed" | "timed_out" | "spawn_failed";
+  startedAt: number;       // epoch ms
+  endedAt?: number;        // epoch ms, terminal states only
+  exitCode?: number | null;
+  signal?: string | null;
+  description?: string;    // task label if any
+};
+
+// Channel "pi-bg:task", emitted by pi-bg on transitions.
+type BgTaskEvent = { v: 1; kind: "started" | "backgrounded" | "ended"; task: BgTaskSnapshot };
+
+// Channel "pi-bg:query", emitted by a consumer; pi-bg fills `reply` synchronously.
+type BgQuery = { v: 1; reply?: { v: 1; running: BgTaskSnapshot[] } };
+// running = tasks in state "foreground" or "background".
+// After emit returns: reply undefined => pi-bg absent (treat as nothing running).
+```
+
+Rules:
+- `started` fires when a task is created (a task started with `run_in_background` is already `background` and gets no `backgrounded`); `backgrounded` when a foreground task is moved (key, `bg_timeout`, `/bg move`); `ended` once, on reaching a terminal state (`exited`, `killed`, `timed_out`, `spawn_failed`). Output, pid and notification changes are not published.
+- Consumers query lazily (`session_start` or later), never at extension factory time, because extensions load in path order. pi-bg itself registers its query listener in its factory, so a consumer that queries early still finds it.
+- A consumer sees an unknown `v` or unknown `kind` and ignores the message; pi-bg likewise leaves a query with an unknown `v` unanswered.
+- pi-bg never throws from these handlers, and a failing consumer handler does not break pi-bg.
+- With `enabled: false` (`--no-bg`) or inactive (another extension owns `bash`, or Windows), pi-bg does not answer queries, so the caller sees no reply. After `session_shutdown` the listeners are removed (a `/reload` re-runs the factory, which installs them again; with `keepOnReload` the adopted tasks are answered by the new instance).
+
 Deferred: persistence across resume, `/new`, fork and Pi processes (section 17.1).

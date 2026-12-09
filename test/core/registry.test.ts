@@ -201,3 +201,16 @@ describe("TaskRegistry", () => {
     });
   });
 });
+
+describe("TaskRegistry.subscribeCreate", () => {
+  it("observes each created task, survives a throwing observer, and stops after unsubscribe", () => {
+    const { reg } = setup();
+    const seen: string[] = [];
+    reg.subscribeCreate(() => { throw new Error("observer bug"); });
+    const off = reg.subscribeCreate((t) => seen.push(t.id));
+    expect(() => reg.create(spec())).not.toThrow();
+    off();
+    reg.create(spec());
+    expect(seen).toEqual(["bg1"]);
+  });
+});

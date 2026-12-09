@@ -180,6 +180,17 @@ export class FakePi {
   // Count used by ctx.hasPendingMessages(); the test sets it.
   pendingMessages = 0;
   readonly ui: FakeUi = createUi();
+  // Synchronous stand-in for pi.events (Pi's shared event bus): emit calls handlers in order; on returns the unsubscribe.
+  readonly events = (() => {
+    const handlers = new Map<string, ((data: unknown) => void)[]>();
+    return {
+      emit: (channel: string, data: unknown): void => { for (const h of [...(handlers.get(channel) ?? [])]) h(data); },
+      on: (channel: string, h: (data: unknown) => void): (() => void) => {
+        handlers.set(channel, [...(handlers.get(channel) ?? []), h]);
+        return () => handlers.set(channel, (handlers.get(channel) ?? []).filter((x) => x !== h));
+      },
+    };
+  })();
 
   asExtensionAPI(): ExtensionAPI {
     return this as unknown as ExtensionAPI;
