@@ -306,7 +306,7 @@ describe("WaitCoordinator pending-message check (#19, #4)", () => {
   });
 
   it("onWake ends active waits at once; with none active it is remembered until turn_start", async () => {
-    const { w, reg } = setup();
+    const { w, reg, clock } = setup();
     reg.add("bg1");
     const p = settled(w.wait({ mode: "any", timeoutMs: 60_000 }, undefined));
     w.onWake();
@@ -315,7 +315,50 @@ describe("WaitCoordinator pending-message check (#19, #4)", () => {
     w.onWake(); // none active
     expect((await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).reason).toBe("user_message");
     w.clearQueuedUserMessage();
-    const { clock } = setup();
-    expect(clock.pending()).toBe(0);
+    const later = settled(w.wait({ mode: "any", timeoutMs: 5_000 }, undefined));
+    clock.advance(5_000);
+    await flush();
+    expect(later()?.reason).toBe("timeout"); // cleared on the same coordinator
+  });
+
+  it("a wake that ended an active wait also ends a later wait in the same tool batch, until turn_start", async () => {
+    const { w, reg, clock } = setup();
+    reg.add("bg1");
+    const first = settled(w.wait({ mode: "any", timeoutMs: 60_000 }, undefined));
+    w.onWake();
+    await flush();
+    expect(first()?.reason).toBe("user_message");
+    expect((await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).reason).toBe("user_message");
+    w.clearQueuedUserMessage();
+    const after = settled(w.wait({ mode: "any", timeoutMs: 1_000 }, undefined));
+    clock.advance(1_000);
+    await flush();
+    expect(after()?.reason).toBe("timeout");
+  });
+
+  it("a follow-up that stays queued ends one wait, not every repeat, until turn_start", async () => {
+    const { w, reg, clock } = setup(() => true); // queue never drains within the tool batch
+    reg.add("bg1");
+    expect((await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).reason).toBe("user_message");
+    const again = settled(w.wait({ mode: "any", timeoutMs: 2_000 }, undefined));
+    clock.advance(2_000); // the poll sees it still queued but must not end the wait
+    await flush();
+    expect(again()?.reason).toBe("timeout");
+    w.clearQueuedUserMessage(); // turn_start: a still-queued follow-up may be reported once more
+    expect((await w.wait({ mode: "any", timeoutMs: 60_000 }, undefined)).reason).toBe("user_message");
+  });
+
+  it("a confirmQueued that throws (stale context) is treated as unknown, at start, in the poll and in the settle check", async () => {
+    const boom = () => { throw new Error("stale"); };
+    const { w, reg, clock } = setup(boom);
+    reg.add("bg1");
+    const p = settled(w.wait({ mode: "any", timeoutMs: 5_000 }, undefined));
+    clock.advance(1_999);
+    await flush();
+    expect(p()).toBeUndefined();
+    w.onUserMessage(); // unknown is not false: released at the settle point
+    clock.advance(50);
+    await flush();
+    expect(p()?.reason).toBe("user_message");
   });
 });
