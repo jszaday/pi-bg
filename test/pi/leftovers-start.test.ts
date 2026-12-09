@@ -134,3 +134,36 @@ describe("cost", () => {
     expect(reads).toBe(1);
   });
 });
+
+describe("a hung scan cannot wedge the sampler or the exit scan", () => {
+  it("a read that never returns times out, warns once, and the next sample still runs", async () => {
+    let reads = 0;
+    const { e, start } = setup(() => (reads++ === 0 ? new Promise(() => {}) : Promise.resolve([])));
+    e.runner.script([{ at: 60_000, exit: exit0 }]);
+    start();
+    e.clock.advance(2000); // first read hangs
+    await w6bFlush();
+    e.clock.advance(2500); // timeout fires, sampler reschedules
+    await w6bFlush();
+    e.clock.advance(2000);
+    await w6bFlush();
+    expect(reads).toBe(2);
+    expect(e.notices.filter((n) => n.msg.includes("process table"))).toHaveLength(1);
+  });
+
+  it("an exit scan that hangs times out and reports nothing", async () => {
+    const { e, start } = setup(() => new Promise(() => {}));
+    e.runner.script([{ at: 100, exit: exit0 }]);
+    const r = start();
+    e.clock.advance(100);
+    await w6bFlush();
+    let settled = false;
+    void r.leftoversDone.then(() => (settled = true));
+    await w6bFlush();
+    expect(settled).toBe(false);
+    e.clock.advance(2500);
+    await w6bFlush();
+    expect(settled).toBe(true);
+    expect(e.s.registry.get(r.task.id)!.state).toBe("exited");
+  });
+});

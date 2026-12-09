@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { registerBashTool } from "../../src/pi/bash-tool.js";
+import { FOREGROUND_LEFTOVER_WAIT_MS, registerBashTool } from "../../src/pi/bash-tool.js";
 import { FakePi } from "../fakes/index.js";
 import { w6bCtx, w6bEnv, w6bFlush, type W6bEnv } from "./w6b-helpers.js";
 
@@ -316,5 +316,50 @@ describe("bash tool: pass-through", () => {
     const r = await call({ command: "echo native-two" });
     expect(text(r as never)).toContain("native-two");
     expect(env.s.registry.list()).toHaveLength(0);
+  });
+});
+
+describe("bash tool: leftovers of a foreground command (#40)", () => {
+  const groupMember = (pgid: number) => ({ pid: pgid + 1, ppid: 1, pgid, sid: pgid, stat: "S", start: "s1", args: "sleep 300" });
+
+  function withProcs(procs: () => Promise<unknown>) {
+    const t = setup();
+    (t.env.s as unknown as { procs: unknown }).procs = procs;
+    return t;
+  }
+
+  it("appends the report to the result when the scan finds a leftover", async () => {
+    const { env, call } = withProcs(async () => [groupMember(10_000)]);
+    env.runner.script([{ at: 0, chunk: "hi\n" }, { at: 10, exit: EXIT0 }]);
+    const p = call({ command: "sleep 300 & echo hi" });
+    await w6bFlush();
+    env.clock.advance(10);
+    const r = await p;
+    expect(text(r as never)).toContain("hi\n");
+    expect(text(r as never)).toContain("1 process(es) outlived the task");
+    expect(text(r as never)).toContain("sleep 300");
+  });
+
+  it("negative control: no leftover leaves the result unchanged", async () => {
+    const { env, call } = withProcs(async () => []);
+    env.runner.script([{ at: 0, chunk: "hi\n" }, { at: 10, exit: EXIT0 }]);
+    const p = call({ command: "echo hi" });
+    await w6bFlush();
+    env.clock.advance(10);
+    expect(text((await p) as never)).toBe("hi\n");
+  });
+
+  it("a scan that exceeds the bound: the result says so, and the state is already exited", async () => {
+    const { env, call } = withProcs(() => new Promise(() => {}));
+    env.runner.script([{ at: 0, chunk: "hi\n" }, { at: 10, exit: EXIT0 }]);
+    const p = call({ command: "echo hi" });
+    await w6bFlush();
+    env.clock.advance(10);
+    await w6bFlush();
+    expect(state(env).state).toBe("exited");
+    env.clock.advance(FOREGROUND_LEFTOVER_WAIT_MS);
+    const r = await p;
+    expect(text(r as never)).toContain("did not finish in time");
+    expect(text(r as never)).toContain("bg_status with id bg1");
   });
 });
