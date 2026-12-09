@@ -73,6 +73,7 @@ async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
   if ("error" in b) return [];
   let lines = normalizeForDisplay(decoder.decode(b.bytes)).split("\n");
   if (start > 0) lines = lines.slice(1);
+  if (s.runtime.get(t.id)?.draining && lines[lines.length - 1] !== "") lines.pop(); // a half-written last line may still complete
   if (lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-n);
 }
@@ -148,7 +149,7 @@ async function readLog(s: Services, t: Task, stream: StreamName, since: number |
     const nl = bytes.indexOf(NL); // the window starts mid-line
     skip = nl < 0 ? bytes.length : nl + 1;
   }
-  if (more || !isTerminal(t) || liveRuntime(s, t.id)?.draining) {
+  if (more || !isTerminal(t) || s.runtime.get(t.id)?.draining) { // the flag survives eviction: the log is read for evicted tasks
     const cut = cutToLastNewline(bytes);
     if (cut.length > 0 || !more) bytes = cut;
   }

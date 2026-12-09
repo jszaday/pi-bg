@@ -1,7 +1,7 @@
 // #47 at the startTask level: output after the exit keeps reaching the log, the log closes when the runner's drain ends, and shutdown ends a drain.
 import { describe, expect, it } from "vitest";
 import type { ExitInfo, LogWriter, OutputSink, ProcessHandle, ProcessRunner, TaskSpec } from "../../src/contract.js";
-import { registerBgTools } from "../../src/pi/bg-tools.js";
+import { commandTail, registerBgTools } from "../../src/pi/bg-tools.js";
 import { killAll } from "../../src/pi/lifecycle.js";
 import { MAX_FINISHED_RUNTIME } from "../../src/pi/runtime.js";
 import { startTask } from "../../src/pi/start-task.js";
@@ -92,6 +92,30 @@ describe("startTask with a draining runner (#47)", () => {
     tasks[0].endDrain();
     await h.flush();
     expect(sc(await h.pi.callTool("bg_output", { id: "bg1", since: 0 })).output).toBe("one\ntw");
+  });
+
+  it("an evicted task that still drains keeps withholding its half-written line (bg_output and tail)", async () => {
+    const { h, tasks } = setup();
+    const first = startTask(h.s, spec("server"));
+    if (!first.ok) throw new Error(first.message);
+    tasks[0].sink(enc("one\ntw"), "stdout");
+    tasks[0].exit();
+    await h.flush();
+    for (let i = 0; i < MAX_FINISHED_RUNTIME + 1; i++) {
+      const r = startTask(h.s, spec(`t${i}`));
+      if (!r.ok) throw new Error(r.message);
+      tasks[i + 1].exit();
+      tasks[i + 1].endDrain();
+      await h.flush();
+    }
+    expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
+    const a = sc(await h.pi.callTool("bg_output", { id: "bg1", since: 0 }));
+    expect(a.output).toBe("one");
+    tasks[0].sink(enc("o\n"), "stdout");
+    const b = sc(await h.pi.callTool("bg_output", { id: "bg1", since: a.next_cursor }));
+    expect(b.output).toBe("two");
+    tasks[0].sink(enc("par"), "stdout");
+    expect(await commandTail(h.s, h.s.registry.get("bg1")!, 5)).toEqual(["one", "two"]);
   });
 
   it("shutdown ends the drain of an exited task by killing its group", async () => {
