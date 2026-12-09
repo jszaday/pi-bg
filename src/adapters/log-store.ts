@@ -72,6 +72,7 @@ export function createFsLogStore(opts: { baseDir: string; sessionId: string; max
       const fds = new Map<StreamName, number>();
       let degraded: string | null = null;
       let capped = false;
+      let closed = false;
       let written = 0;
       const open = (s: StreamName): number | undefined => {
         let fd = fds.get(s);
@@ -105,7 +106,7 @@ export function createFsLogStore(opts: { baseDir: string; sessionId: string; max
         path: join(sessionDir, fileName(id, "combined")),
         get degraded() { return degraded; },
         write(chunk, stream) {
-          if (degraded || capped || chunk.length === 0) return;
+          if (closed || degraded || capped || chunk.length === 0) return; // a late write after close() must not reopen a file
           try {
             let data = chunk;
             if (written + data.length > opts.maxLogBytes) {
@@ -128,6 +129,7 @@ export function createFsLogStore(opts: { baseDir: string; sessionId: string; max
           }
         },
         async close() {
+          closed = true;
           for (const fd of fds.values()) {
             try { nodeFs.closeSync(fd); } catch { /* already closed */ }
           }

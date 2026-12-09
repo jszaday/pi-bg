@@ -33,6 +33,15 @@ describe("fs log store", () => {
     expect(fs.readFileSync(join(base, "s1", "owner.pid"), "utf8")).toBe(String(process.pid));
   });
 
+  it("ignores a write after close instead of reopening the file (#47)", async () => {
+    const s = createFsLogStore({ baseDir: tmp(), sessionId: "s", maxLogBytes: 1e6 });
+    const w = open(s);
+    w.write(Buffer.from("a"), "stdout");
+    await w.close();
+    w.write(Buffer.from("late"), "stdout");
+    expect(fs.readFileSync(w.path, "utf8")).toBe("a");
+  });
+
   it("writes combined always and split files per stream; reads by offset", async () => {
     const s = createFsLogStore({ baseDir: tmp(), sessionId: "s", maxLogBytes: 1e6 });
     const w = open(s);

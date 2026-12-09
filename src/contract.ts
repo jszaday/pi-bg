@@ -92,6 +92,8 @@ export type KillSignal = "int" | "hup" | "term" | "quit" | "usr1" | "usr2" | "ki
 export interface ProcessHandle {
   pid?: number;
   exited: Promise<ExitInfo>;            // never rejects; spawn failure resolves via startError
+  /** Optional. Resolves when the runner will deliver no more output to the sink: after `exited` it can stay pending while a job left in the group keeps writing (#47). Never rejects. Absent means output ends with `exited`. */
+  drained?: Promise<void>;
   /** Present only when the process was started with `RunSpec.stdin`. Writes `data`; `eof` then closes stdin. Returns `{ error }` (the cause) when stdin cannot take the write: already closed, or the program closed it. */
   writeStdin?(data: Uint8Array, eof: boolean): { error: string } | undefined;
   kill(signal: KillSignal): void;       // idempotent; sends the signal to the group and the RUNNER escalates to "kill" after its termGraceMs (except for "kill" itself); every signal acts as "kill" if !gracefulTerm
