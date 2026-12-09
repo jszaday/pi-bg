@@ -1,4 +1,4 @@
-// Issue #40: real processes. `sleep & ` stays in the task's group (reported as group); `setsid sleep &` escapes it (reported as escaped
+// Issue #40: real processes. `sleep & ` stays in the task's group (reported as group); a perl `setsid` + exec (macOS has no setsid(1)) escapes it (reported as escaped
 // because the sampler saw it while the shell ran). Every pid is read back and killed by pid at the end.
 import { afterEach, describe, expect, it } from "vitest";
 import { createOwnSpawnRunner, createProcScan, pidAlive, piShellEnv, resolveShell } from "../../src/adapters/index.js";
@@ -29,12 +29,16 @@ describe.skipIf(scan === null)("leftover processes of an exited task (#40)", () 
     const e = w6bEnv({ runner });
     const s = { ...e.s, procs: scan, pidAlive };
     const d = tmp();
-    const r = startTask(s, spec(`sleep 300 & echo $! > ${d}/g; setsid sleep 301 & echo $! > ${d}/e; sleep 3`, d));
+    const r = startTask(s, spec(`sleep 300 & echo $! > ${d}/g; perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' sleep 301 & echo $! > ${d}/e; sleep 3`, d));
     if (!r.ok) throw new Error(r.message);
     const g = await readPid(`${d}/g`);
     pids.push(g);
     const x = await readPid(`${d}/e`);
     pids.push(x);
+    // Premise check, so a platform without a working escapee fails here with its cause instead of in the report assertion.
+    let pgidOfX: number | undefined;
+    await waitFor(() => (scan!().then((t) => (pgidOfX = t?.find((q) => q.pid === x)?.pgid)), pgidOfX === x), 3000);
+    expect(pgidOfX, "the escapee must have left the task's process group").toBe(x);
     const ticker = setInterval(() => e.clock.advance(2000), 300); // the starter samples on the (fake) clock
     afterTicker = ticker;
     expect(await waitFor(() => e.s.registry.get(r.task.id)?.state === "exited", 8000)).toBe(true);
