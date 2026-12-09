@@ -4,9 +4,10 @@ import type { KillSignal, StreamName, Task, TaskId, TaskSummary } from "../contr
 import { failure } from "../core/format.js";
 import { grepLines, normalizeForDisplay } from "../core/tail.js";
 import { compareForDisplay, isTerminal } from "../core/task.js";
-import { SCHEMAS, type BgKillArgs, type BgMonitorArgs, type BgOutputArgs, type BgStatusArgs, type BgWaitArgs, type BgWriteArgs } from "../tools/schemas.js";
+import { SCHEMAS, type BgAdoptArgs, type BgKillArgs, type BgMonitorArgs, type BgOutputArgs, type BgStatusArgs, type BgWaitArgs, type BgWriteArgs } from "../tools/schemas.js";
 import { killTasks } from "./kill.js";
-import { toKillResult, toMonitorResult, toOutputResult, toStatusResult, toWaitResult, toWriteResult } from "./results.js";
+import { adoptLeftover } from "./adopt.js";
+import { toAdoptResult, toKillResult, toMonitorResult, toOutputResult, toStatusResult, toWaitResult, toWriteResult } from "./results.js";
 import type { Services, TaskRuntime } from "./runtime.js";
 
 const DEFAULT_STATUS_TAIL = 10;
@@ -50,6 +51,9 @@ function sawTerminal(s: Services, tasks: Task[]): void {
 
 const decoder = new TextDecoder();
 
+/** The log a task's output is read from: an adopted `&` job reads the log of the task it was left by (issue #46). */
+const logId = (t: Task): TaskId => (t.spec.adopted?.output === "log" ? t.spec.adopted.from : t.id);
+
 /** The task's runtime while its output ring is still held; undefined once evicted (the log answers then). */
 function liveRuntime(s: Services, id: TaskId): TaskRuntime | undefined {
   const rt = s.runtime.get(id);
@@ -66,10 +70,10 @@ async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
     return (partial ? [...lines, partial] : lines).slice(-n);
   }
   if (t.logPath === undefined || t.logDegraded) return [];
-  const r = await s.logs.read(t.id, "combined", 0, 0);
+  const r = await s.logs.read(logId(t), "combined", 0, 0);
   if ("error" in r) return [];
   const start = Math.max(0, r.totalBytes - MIN_TAIL_WINDOW_BYTES);
-  const b = await s.logs.read(t.id, "combined", start, MIN_TAIL_WINDOW_BYTES);
+  const b = await s.logs.read(logId(t), "combined", start, MIN_TAIL_WINDOW_BYTES);
   if ("error" in b) return [];
   let lines = normalizeForDisplay(decoder.decode(b.bytes)).split("\n");
   if (start > 0) lines = lines.slice(1);
@@ -82,7 +86,7 @@ async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
 export async function commandTail(s: Services, t: Task, n: number): Promise<string[]> {
   const lines = await tailOf(s, t, n);
   if (lines.length > 0 || !s.runtime.get(t.id)?.evicted) return lines;
-  const probe = t.logPath === undefined || t.logDegraded ? { error: true } : await s.logs.read(t.id, "combined", 0, 0);
+  const probe = t.logPath === undefined || t.logDegraded ? { error: true } : await s.logs.read(logId(t), "combined", 0, 0);
   return "error" in probe ? [`(output of ${t.id} was released from memory and its log file is missing or unreadable. Action: check output.logDir, or rerun the command.)`] : lines;
 }
 
@@ -134,12 +138,12 @@ function splitLines(raw: Uint8Array): string[] {
 
 // Reads from the log by byte offset. A half-written final line is withheld until it completes or the task ends.
 async function readLog(s: Services, t: Task, stream: StreamName, since: number | undefined, maxBytes: number, window: number): Promise<Read | undefined> {
-  const probe = await s.logs.read(t.id, stream, 0, 0);
+  const probe = await s.logs.read(logId(t), stream, 0, 0);
   if ("error" in probe) return undefined;
   const total = probe.totalBytes;
   const start = since !== undefined ? Math.min(since, total) : Math.max(0, total - window);
   const want = since !== undefined ? maxBytes : total - start;
-  const r = await s.logs.read(t.id, stream, start, want);
+  const r = await s.logs.read(logId(t), stream, start, want);
   if ("error" in r) return undefined;
   let bytes = r.bytes;
   const more = r.nextOffset < total;
@@ -212,6 +216,7 @@ async function output(s: Services, p: BgOutputArgs, ctx: ExtensionContext): Prom
   const notes: string[] = [];
   if (degraded) notes.push(failure("log_degraded", { id: t.id, error: "the log could not be written or read", kib: Math.round(s.config().output.ringBytes / 1024) }));
   if (p.stream !== undefined && p.stream !== stream) notes.push(failure("stream_unsupported", { stream: p.stream }));
+  if (t.spec.adopted?.output === "unavailable") notes.push(failure("adopt_no_output", { id: t.id }));
   const note = notes.length > 0 ? notes.join("\n") : undefined;
   const r = {
     id: t.id,
@@ -258,6 +263,13 @@ async function kill(s: Services, p: BgKillArgs, ctx: ExtensionContext): Promise<
   return toKillResult(r);
 }
 
+async function adopt(s: Services, p: BgAdoptArgs, ctx: ExtensionContext): Promise<Result> {
+  guard(s, ctx);
+  const r = adoptLeftover(s, p.id, p.pid);
+  if (!r.ok) fail(s, r.message);
+  return toAdoptResult(r.task, r.leftover);
+}
+
 async function write(s: Services, p: BgWriteArgs, ctx: ExtensionContext): Promise<Result> {
   guard(s, ctx);
   const t = lookup(s, p.id);
@@ -293,6 +305,15 @@ async function monitor(s: Services, p: BgMonitorArgs, ctx: ExtensionContext): Pr
 }
 
 export function registerBgTools(pi: ExtensionAPI, s: Services): void {
+  pi.registerTool({
+    name: "bg_adopt",
+    label: "bg_adopt",
+    description:
+      "Turn a process that outlived a finished task into a background task, using the task id and pid from that task's leftover report. The new task has a status, bg_kill and cleanup at session end; its exit code is unknown. Works until the end of your next turn after the report; if the leftovers setting is stop, processes not adopted by then are stopped. A process that left the task's process group has no readable output.",
+    promptSnippet: "bg_adopt: make a reported leftover process of a finished task a background task (task id and pid)",
+    parameters: SCHEMAS.bg_adopt,
+    execute: (_id, params, _signal, _onUpdate, ctx) => adopt(s, params, ctx),
+  });
   pi.registerTool({
     name: "bg_status",
     label: "bg_status",

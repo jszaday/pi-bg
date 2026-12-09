@@ -44,7 +44,7 @@ describe("composition root parity", () => {
     expect(pi.commands.has("bg")).toBe(true);
     expect(pi.renderers.has("pi-bg:task")).toBe(true);
     expect(pi.renderers.has("pi-bg:monitor")).toBe(true);
-    for (const ev of ["session_start", "session_shutdown", "input", "message_end", "agent_settled"]) {
+    for (const ev of ["session_start", "session_shutdown", "input", "message_end", "agent_settled", "turn_start", "turn_end"]) {
       expect(pi.handlers.get(ev)?.length, ev).toBeGreaterThan(0);
     }
   });

@@ -1,6 +1,6 @@
 import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
-import type { HandoffReason, Leftover, NotifyLevel, StreamName, Task, TaskState, TaskSummary, WaitReason, WaitResult } from "../contract.js";
-import { type KillResult, type StatusPage, type OutputResult, handoffText, killText, monitorStartText, monitorStopText, outputText, summaryText, waitText, writeText } from "../core/format.js";
+import type { Adopted, HandoffReason, Leftover, NotifyLevel, StreamName, Task, TaskState, TaskSummary, WaitReason, WaitResult } from "../contract.js";
+import { type KillResult, type StatusPage, type OutputResult, adoptText, handoffText, killText, monitorStartText, monitorStopText, outputText, summaryText, waitText, writeText } from "../core/format.js";
 import type { ToolName } from "../tools/schemas.js";
 
 // camelCase internal -> snake_case wire (DESIGN section 5); text comes from src/core/format.ts only.
@@ -23,6 +23,7 @@ export interface WireTaskSummary {
   log_degraded: boolean;
   last_lines?: string[];
   leftovers?: Leftover[];
+  adopted?: Adopted;
 }
 export interface WireStatus {
   tasks: WireTaskSummary[];
@@ -70,6 +71,14 @@ export interface WireMonitor {
   /** Present (true) when the call replaced an active monitor. */
   replaced?: boolean;
 }
+export interface WireAdopt {
+  task_id: string;
+  from: string;
+  pid: number;
+  state: "background";
+  output: "log" | "unavailable";
+  log_path?: string;
+}
 export interface WireHandoff {
   task_id: string;
   state: "background";
@@ -111,6 +120,7 @@ export function wireSummary(t: TaskSummary): WireTaskSummary {
   if (t.logPath !== undefined) w.log_path = t.logPath;
   if (t.lastLines !== undefined) w.last_lines = t.lastLines;
   if (t.leftovers !== undefined) w.leftovers = t.leftovers.map((l) => ({ ...l }));
+  if (t.adopted !== undefined) w.adopted = { ...t.adopted };
   return w;
 }
 
@@ -198,6 +208,13 @@ export function toMonitorResult(r: { id: string; monitoring: true; grep?: string
   return make(monitorStartText(r), wire);
 }
 
+export function toAdoptResult(task: Task, leftover: Leftover): AgentToolResult<Record<string, unknown>> {
+  const a = task.spec.adopted!;
+  const wire: WireAdopt = { task_id: task.id, from: a.from, pid: leftover.pid, state: "background", output: a.output };
+  if (task.logPath !== undefined) wire.log_path = task.logPath;
+  return make(adoptText({ id: task.id, from: a.from, pid: leftover.pid, output: a.output, ...(task.logPath !== undefined && { logPath: task.logPath }) }), wire);
+}
+
 /** One entry per tool name; the W8 parity test compares its keys with SCHEMAS and the registered tools. */
 export const RESULT_MAPPERS: Record<ToolName, (...a: never[]) => unknown> = {
   bash: toBashHandoffResult,
@@ -207,4 +224,5 @@ export const RESULT_MAPPERS: Record<ToolName, (...a: never[]) => unknown> = {
   bg_kill: toKillResult,
   bg_write: toWriteResult,
   bg_monitor: toMonitorResult,
+  bg_adopt: toAdoptResult,
 };

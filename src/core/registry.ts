@@ -140,6 +140,7 @@ export class TaskRegistry {
     if (t.logPath !== undefined) s.logPath = t.logPath;
     if (tail !== undefined) s.lastLines = tail;
     if (t.leftovers !== undefined) s.leftovers = t.leftovers;
+    if (t.spec.adopted !== undefined) s.adopted = t.spec.adopted;
     return s;
   }
 }

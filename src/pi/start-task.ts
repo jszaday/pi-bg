@@ -8,6 +8,7 @@ import { classify, type Tracked } from "../core/leftovers.js";
 import { createTailBuffer } from "../core/tail.js";
 import { isTerminal } from "../core/task.js";
 import { planTimers } from "../core/timeout-policy.js";
+import { openLeftoverWindow } from "./adopt.js";
 import { samplerFor, scanWithin } from "./leftover-sampler.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
 
@@ -148,7 +149,10 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
       const cur = s.registry.get(id);
       const stopped = cur !== undefined && (cur.killCause !== undefined || cur.hardTimeoutFired === true);
       const leftovers = classify(table, rootPid, seen, { group: !stopped }); // a stop's group members are about to be SIGKILLed by the runner
-      if (leftovers.length > 0) s.registry.dispatch(id, { type: "leftovers", leftovers });
+      if (leftovers.length > 0) {
+        const withLeftovers = s.registry.dispatch(id, { type: "leftovers", leftovers });
+        openLeftoverWindow(s, withLeftovers); // adoptable until the end of the agent's next turn (#46)
+      }
     } catch {
       /* best effort: report nothing */
     }

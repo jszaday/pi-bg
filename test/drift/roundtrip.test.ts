@@ -163,6 +163,7 @@ describe("negative control: the checker rejects wrong shapes", () => {
     ["bg_kill", { killed: [], alreadyFinished: [], failed: [] }],
     ["bg_write", { id: "bg1", writtenBytes: 1, eof: false }],
     ["bg_monitor", { id: "bg1", monitoring: true, maxNotifications: 5 }],
+    ["bg_adopt", { taskId: "bg2", from: "bg1", pid: 4, state: "background", output: "log" }],
     ["bash", { task_id: "bg1", state: "running", reason: "bg_timeout", runtime_s: 1, output_tail: [], log_degraded: false }],
     ["bg_status", { tasks: [{ id: "bg1", extra: 1 }] }],
     ["bg_status", undefined],

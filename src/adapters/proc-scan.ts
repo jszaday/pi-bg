@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
+import { compareIdentity, type Identity } from "../core/adopt.js";
 import { parseProcStat, parsePs, type ProcEntry } from "../core/leftovers.js";
 
 /** Reads the process table. A failure to read it (no `ps`, unreadable /proc) rejects with the cause, null means no table; either way leftovers are not reported and one warning names the cause. */
@@ -79,5 +81,43 @@ export function pidAlive(pid: number): boolean {
     return true;
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Synchronous identity probe for bg_adopt, the leftover stop policy and the adopted-task watcher (issue #46): is `pid` still the process that started at `start`? Null on Windows. */
+export type ProcIdentify = (pid: number, start: string) => Identity;
+
+/** Reads one process: its row, null when no such process, undefined when the read failed (the answer is then `unknown`, never a guess). */
+function readOne(pid: number): ProcEntry | null | undefined {
+  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+    try {
+      return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"), readFileSync(`/proc/${pid}/cmdline`, "utf8")) ?? undefined;
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT" || (e as NodeJS.ErrnoException).code === "ESRCH" ? null : undefined;
+    }
+  }
+  try {
+    const out = execFileSync("ps", ["-ww", "-o", "pid=,ppid=,pgid=,stat=,lstart=,args=", "-p", String(pid)], { env: { ...process.env, LC_ALL: "C" }, timeout: 2000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return parsePs(out, false).find((r) => r.pid === pid) ?? null;
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    return status === 1 ? null : undefined; // `ps -p` exits 1 when the pid does not exist
+  }
+}
+
+export function createIdentify(): ProcIdentify | null {
+  if (process.platform === "win32") return null;
+  return (pid, start) => {
+    const entry = readOne(pid);
+    return entry === undefined ? "unknown" : compareIdentity(entry, start);
+  };
+}
+
+/** Sends a signal to one pid (not its group). A pid that is already gone is not an error. */
+export function signalPid(pid: number, signal: "SIGTERM" | "SIGKILL" | NodeJS.Signals): void {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    /* exited between the identity check and the signal */
   }
 }

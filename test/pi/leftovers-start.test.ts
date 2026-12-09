@@ -198,3 +198,24 @@ describe("review fixes", () => {
     expect(reads).toBe(1);
   });
 });
+
+describe("adoption window from the starter (#46)", () => {
+  it("opens when the exit scan attaches leftovers, so bg_adopt can claim them; a task without leftovers opens none", async () => {
+    const { windowsFor } = await import("../../src/pi/adopt.js");
+    let table: ProcEntry[] = [];
+    const { e, s, start } = setup(async () => table, { identify: () => "same" });
+    e.runner.script([{ at: 10, exit: exit0 }]);
+    const r = start();
+    table = [entry(r.handle.pid! + 1, 1, r.handle.pid!)];
+    e.clock.advance(10);
+    await w6bFlush();
+    const pid = r.handle.pid! + 1;
+    expect(windowsFor(s).claim(r.task.id, pid)).toMatchObject({ ok: true, leftover: { pid } });
+    e.runner.script([{ at: 10, exit: exit0 }]);
+    const clean = start();
+    table = [];
+    e.clock.advance(10);
+    await w6bFlush();
+    expect(windowsFor(s).claim(clean.task.id, 1)).toEqual({ ok: false, reason: "unknown_pid" });
+  });
+});

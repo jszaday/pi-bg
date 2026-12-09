@@ -58,6 +58,15 @@ export type FailureCode =
   | "wait_timeout"
   | "kill_args"
   | "kill_signal_unsupported"
+  | "adopt_no_output"
+  | "adopt_unavailable"
+  | "adopt_unknown_pid"
+  | "adopt_already"
+  | "adopt_window_closed"
+  | "adopt_gone"
+  | "adopt_reused"
+  | "adopt_unverifiable"
+  | "leftover_unverified"
   | "write_no_stdin"
   | "write_finished"
   | "write_too_large"
@@ -108,17 +117,45 @@ function exitText(t: TaskSummary): string {
   if (t.state === "timed_out") return "timed out (hard timeout)";
   if (t.exitCode !== undefined && t.exitCode !== null) return `exited with code ${t.exitCode}`;
   if (t.signal) return `exited on signal ${t.signal}`;
+  if (t.adopted) return "exited (exit code unknown: pi-bg adopted the process and is not its parent)";
   return "exited";
 }
 
-/** Report of processes that outlived a task (issue #40); empty string when there are none. */
-export function leftoversText(list: Leftover[] | undefined): string {
+/**
+ * Report of processes that outlived a task (issue #40); empty string when there are none. With the task's `id` the action also names bg_adopt (issue #46),
+ * which works until the end of the agent's next turn after the report.
+ */
+export function leftoversText(list: Leftover[] | undefined, id?: TaskId): string {
   if (!list || list.length === 0) return "";
   const lines = list.map(
     (l) =>
       `  pid ${l.pid} (${l.kind === "group" ? "in the task's process group; killed at session end" : "left the process group; survives bg_kill and shutdown"}): ${truncate(l.command, 80)}`,
   );
-  return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: stop them with kill <pid> if unwanted.`;
+  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn; otherwise `;
+  return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
+}
+
+/** Operator notice after the `stop` policy ended unadopted leftovers (issue #46). */
+export function leftoversStoppedText(id: TaskId, done: { pid: number; outcome: "stopped" | "killed" }[]): string {
+  const list = done.map((d) => `pid ${d.pid}${d.outcome === "killed" ? " (needed SIGKILL)" : ""}`).join(", ");
+  return `Stopped ${done.length} process(es) left by ${id} that nobody adopted (leftovers is stop): ${list}.`;
+}
+
+/** Result of a successful bg_adopt. */
+export function adoptText(r: { id: TaskId; from: TaskId; pid: number; output: "log" | "unavailable"; logPath?: string }): string {
+  const out =
+    r.output === "log"
+      ? `Output: it keeps writing to ${r.from}'s log${r.logPath ? ` (${r.logPath})` : ""}; read it with bg_output on ${r.id}.`
+      : "Output: unavailable, because the process left the task's process group and pi-bg has no stream to read.";
+  return `Adopted pid ${r.pid} of ${r.from} as ${r.id}. It runs in the background: check it with bg_status, stop it with bg_kill (SIGTERM, then SIGKILL after the grace period); pi-bg also stops it at session end. Its exit is detected by watching the pid, so the exit code will be unknown.\n${out}`;
+}
+
+/** Status line of an adopted task: where its output comes from, and that the exit code is unknown. */
+function adoptedNote(t: TaskSummary): string {
+  const a = t.adopted!;
+  return a.output === "log"
+    ? `Adopted from ${a.from}; its output is ${a.from}'s log. Exit code unknown (pi-bg is not the parent).`
+    : `Adopted from ${a.from}; output unavailable (it left the process group, so pi-bg has no stream to read). Exit code unknown (pi-bg is not the parent).`;
 }
 
 function notifyText(level: NotifyLevel): string {
@@ -248,7 +285,8 @@ export function summaryText(list: TaskSummary[], detailTail?: string[], page?: S
     if (t.pid !== undefined) head.push(`pid ${t.pid}.`);
     if (t.logPath) head.push(`Log: ${t.logPath}.`);
     if (t.logDegraded) head.push("Log writing failed; the output below is the in-memory tail only.");
-    if (t.leftovers) head.push(leftoversText(t.leftovers));
+    if (t.leftovers) head.push(leftoversText(t.leftovers, t.id));
+    if (t.adopted) head.push(adoptedNote(t));
     const body = detailTail.length > 0 ? detailTail.join("\n") : "No output yet.";
     return `${head.join("\n")}\n${body}`;
   }
@@ -364,7 +402,7 @@ export function notificationText(b: NotificationBatch): string {
     const line = `${name} ${outcomeText(t)} after ${formatRuntime(t.runtimeS)}.`;
     const tail = item.tail.length > 0 ? item.tail.map((l) => `    ${l}`).join("\n") : "    (no output)";
     const log = t.logPath ? `Log: ${t.logPath}. ` : "";
-    const left = leftoversText(t.leftovers);
+    const left = leftoversText(t.leftovers, t.id);
     return `${line}\n${tail}\n${left ? `${left}\n` : ""}${log}Use bg_output with id ${t.id} for more.`;
   });
   return [head, ...blocks].join("\n");
@@ -409,6 +447,24 @@ export function failure(code: FailureCode, ctx: Record<string, string | number>)
       return Number(ctx.both) === 1
         ? "Give either id or all to bg_kill, not both. Action: call bg_kill with only id (one task) or only all true (every running task)."
         : "bg_kill needs exactly one of id or all. Action: call bg_kill with id set to a task id such as bg3, or with all true.";
+    case "adopt_no_output":
+      return `${v(ctx, "id")} was adopted after it left its task's process group, so pi-bg has no output for it. Action: read the program's own log file if it writes one, or use bg_status for its state.`;
+    case "adopt_unavailable":
+      return `Cannot adopt a process of ${v(ctx, "id")}: pi-bg cannot read process identities on this platform or the leftover scan is off. Action: stop the process with kill <pid> instead.`;
+    case "adopt_unknown_pid":
+      return `pid ${v(ctx, "pid")} was not reported as outliving ${v(ctx, "id")} (reported: ${v(ctx, "reported")}). Action: call bg_adopt with the id of the task whose report listed the pid, and a pid from that report; bg_status with that id shows it.`;
+    case "adopt_already":
+      return `pid ${v(ctx, "pid")} is already adopted${ctx.by === undefined ? "" : ` as ${v(ctx, "by")}`}. Action: use bg_status${ctx.by === undefined ? "" : ` with id ${v(ctx, "by")}`} to see it, or bg_kill to stop it.`;
+    case "adopt_window_closed":
+      return `The adoption window for pid ${v(ctx, "pid")} of ${v(ctx, "id")} has closed (it lasts until the end of the agent's next turn after the report). ${v(ctx, "policy") === "stop" ? "The leftovers setting is stop, so the process was stopped." : "It was left running (leftovers is report)."} Action: ${v(ctx, "policy") === "stop" ? "start the command again and adopt it sooner, or set leftovers to report" : "stop it with kill <pid>, or start it again as a background task"}.`;
+    case "adopt_gone":
+      return `pid ${v(ctx, "pid")} of ${v(ctx, "id")} has already exited, so there is nothing to adopt. Action: none needed; bg_status with id ${v(ctx, "id")} shows the task.`;
+    case "adopt_reused":
+      return `pid ${v(ctx, "pid")} now belongs to a different process than the one ${v(ctx, "id")} left (its start time changed), so it was not adopted or signalled. Action: none needed; the original process has exited.`;
+    case "adopt_unverifiable":
+      return `Could not read the process table to check that pid ${v(ctx, "pid")} is still the process ${v(ctx, "id")} left, so nothing was adopted. Action: make sure \`ps\` is installed and on PATH (on Linux /proc must be readable), then call bg_adopt again.`;
+    case "leftover_unverified":
+      return `Could not read the process table to check pid ${v(ctx, "pid")} (left by ${v(ctx, "id")}), so the leftovers setting stop did not signal it. Action: stop it manually with kill ${v(ctx, "pid")} if unwanted, and make sure \`ps\` is installed (on Linux /proc must be readable).`;
     case "kill_signal_unsupported":
       return `bg_kill cannot send SIG${v(ctx, "signal")} because the fallback runner (Pi's native operations) can only abort a task with SIGKILL. Action: call bg_kill with signal KILL or without signal, or restore the own-spawn runner (a startup warning says why it is not in use).`;
     case "write_no_stdin":

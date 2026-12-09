@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { Value } from "typebox/value";
 import {
   BashParams,
+  BgAdoptParams,
   BgKillParams,
   BgOutputParams,
   BgStatusParams,
@@ -127,7 +128,7 @@ describe("bg_monitor params", () => {
 
 describe("SCHEMAS and TOOL_NAMES", () => {
   it("has one schema per tool name, in a fixed order", () => {
-    expect(TOOL_NAMES).toEqual(["bash", "bg_status", "bg_output", "bg_wait", "bg_kill", "bg_write", "bg_monitor"]);
+    expect(TOOL_NAMES).toEqual(["bash", "bg_status", "bg_output", "bg_wait", "bg_kill", "bg_write", "bg_monitor", "bg_adopt"]);
     expect(Object.keys(SCHEMAS).sort()).toEqual([...TOOL_NAMES].sort());
   });
 
@@ -139,10 +140,11 @@ describe("SCHEMAS and TOOL_NAMES", () => {
     expect(SCHEMAS.bg_kill).toBe(BgKillParams);
     expect(SCHEMAS.bg_write).toBe(BgWriteParams);
     expect(SCHEMAS.bg_monitor).toBe(BgMonitorParams);
+    expect(SCHEMAS.bg_adopt).toBe(BgAdoptParams);
   });
 
   it("type ToolName is exactly the tool names", () => {
-    expectTypeOf<ToolName>().toEqualTypeOf<"bash" | "bg_status" | "bg_output" | "bg_wait" | "bg_kill" | "bg_write" | "bg_monitor">();
+    expectTypeOf<ToolName>().toEqualTypeOf<"bash" | "bg_status" | "bg_output" | "bg_wait" | "bg_kill" | "bg_write" | "bg_monitor" | "bg_adopt">();
   });
 
   it("the compile-time shape checks hold", () => {

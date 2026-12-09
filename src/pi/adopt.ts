@@ -1,0 +1,197 @@
+// bg_adopt and the leftovers policy (issue #46; DESIGN section 12 "Adopting leftovers"): turns a reported leftover process into a background task,
+// keeps the adoption windows, and applies the `leftovers` setting when a window closes. Pi-free: only the Services ports are used.
+
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExitInfo, Leftover, ProcessHandle, Task, TaskId, TaskSpec, TimerHandle } from "../contract.js";
+import { AdoptionWindows, stopLeftover, windowBound, type StopOutcome } from "../core/adopt.js";
+import { failure, leftoversStoppedText } from "../core/format.js";
+import { createTailBuffer } from "../core/tail.js";
+import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
+
+/** How often an adopted task's pid and start time are re-read to notice its exit. A read is one small `/proc` file (one `ps` call elsewhere). */
+export const ADOPT_POLL_MS = 500;
+
+const defaultSignal = (pid: number, signal: NodeJS.Signals): void => {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    /* exited between the identity check and the signal */
+  }
+};
+
+const signalOf = (s: Services) => s.signalPid ?? defaultSignal;
+
+const windows = new WeakMap<Services, AdoptionWindows>();
+
+/** The adoption windows of this service set; the close handler applies the `leftovers` setting. */
+export function windowsFor(s: Services): AdoptionWindows {
+  const have = windows.get(s);
+  if (have) return have;
+  const w = new AdoptionWindows(s.clock, (taskId, unclaimed) => {
+    if (s.config().leftovers === "stop") void stopUnclaimed(s, taskId, unclaimed);
+  });
+  windows.set(s, w);
+  return w;
+}
+
+/** Called when a task's leftovers were attached: they can be adopted until the window closes. No-op where processes cannot be identified. */
+export function openLeftoverWindow(s: Services, task: Task): void {
+  if (!s.identify || !task.leftovers?.length) return;
+  windowsFor(s).open(task.id, task.leftovers, windowBound(task));
+}
+
+async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[]): Promise<void> {
+  const identify = s.identify;
+  if (!identify) return;
+  const deps = { clock: s.clock, identify, signal: signalOf(s), graceMs: s.config().kill.termGraceMs };
+  try {
+    const outcomes = await Promise.all(unclaimed.map(async (l) => [l, await stopLeftover(deps, l)] as const));
+    const done = outcomes.filter(([, o]) => o === "stopped" || o === "killed");
+    if (done.length > 0) s.ui.notify(leftoversStoppedText(taskId, done.map(([l, o]) => ({ pid: l.pid, outcome: o as "stopped" | "killed" }))), "info");
+    for (const [l, o] of outcomes as (readonly [Leftover, StopOutcome])[]) {
+      if (o === "unverified") s.ui.notify(failure("leftover_unverified", { id: taskId, pid: l.pid }), "warning");
+    }
+  } catch (e) {
+    s.ui.notify(failure("kill_failed", { id: taskId, error: e instanceof Error ? e.message : String(e) }), "warning");
+  }
+}
+
+/** Turn boundaries close windows; shutdown drops them (every adopted task is stopped by the normal shutdown path, and unadopted leftovers are not touched then). */
+export function installAdoptionHooks(pi: ExtensionAPI, s: Services): void {
+  pi.on("turn_start", () => {
+    windows.get(s)?.turnStart();
+  });
+  pi.on("turn_end", () => {
+    windows.get(s)?.turnEnd();
+  });
+  pi.on("session_shutdown", () => {
+    windows.get(s)?.dispose();
+  });
+}
+
+/**
+ * Handle of an adopted process. pi-bg is not its parent, so there is no exit code: `exited` resolves with `{ code: null, signal: null }` once the pid is gone or
+ * its start time changed. Every signal is sent only after re-reading the process, so a reused pid is never hit, including from the synchronous shutdown path.
+ */
+export function createAdoptedHandle(s: Services, pid: number, start: string): ProcessHandle {
+  const identify = s.identify!;
+  const signal = signalOf(s);
+  let resolveExit!: (e: ExitInfo) => void;
+  const exited = new Promise<ExitInfo>((r) => (resolveExit = r));
+  let done = false;
+  let pollTimer: TimerHandle | undefined;
+  let killTimer: TimerHandle | undefined;
+  const unref = (h: TimerHandle): void => (h as { unref?: () => void } | undefined)?.unref?.();
+
+  const finish = (): void => {
+    if (done) return;
+    done = true;
+    if (pollTimer !== undefined) s.clock.clearTimeout(pollTimer);
+    if (killTimer !== undefined) s.clock.clearTimeout(killTimer);
+    pollTimer = killTimer = undefined;
+    resolveExit({ code: null, signal: null });
+  };
+  /** True while the process is still the adopted one; settles the exit as soon as it is not. */
+  const stillSame = (): boolean => {
+    if (done) return false;
+    const id = identify(pid, start);
+    if (id === "gone" || id === "reused") finish();
+    return id === "same";
+  };
+  const poll = (): void => {
+    pollTimer = undefined;
+    if (!stillSame()) return;
+    pollTimer = s.clock.setTimeout(poll, ADOPT_POLL_MS);
+    unref(pollTimer);
+  };
+  pollTimer = s.clock.setTimeout(poll, ADOPT_POLL_MS);
+  unref(pollTimer);
+
+  return {
+    pid,
+    exited,
+    kill(sig) {
+      if (!stillSame()) return;
+      if (sig === "kill") {
+        if (killTimer !== undefined) s.clock.clearTimeout(killTimer);
+        killTimer = undefined;
+        signal(pid, "SIGKILL");
+        return;
+      }
+      if (killTimer !== undefined) return; // a signal was sent and the escalation is pending: idempotent
+      signal(pid, `SIG${sig.toUpperCase()}` as NodeJS.Signals);
+      killTimer = s.clock.setTimeout(() => {
+        killTimer = undefined;
+        if (stillSame()) signal(pid, "SIGKILL");
+      }, s.config().kill.termGraceMs);
+      unref(killTimer);
+    },
+  };
+}
+
+export type AdoptResult = { ok: true; task: Task; leftover: Leftover } | { ok: false; message: string };
+
+/** bg_adopt. Refuses (cause and action in the message) an unknown task or pid, an adopted one, a closed window, a gone or reused pid, and an unreadable process table. */
+export function adoptLeftover(s: Services, id: TaskId, pid: number): AdoptResult {
+  const refuse = (message: string): AdoptResult => ({ ok: false, message });
+  const orig = s.registry.get(id);
+  if (!orig) {
+    const known = s.registry.list().map((t) => t.id).join(", ") || "none";
+    return refuse(failure(s.registry.isStale(id) ? "stale_id" : "unknown_id", { id, known }));
+  }
+  const identify = s.identify;
+  if (!identify) return refuse(failure("adopt_unavailable", { id }));
+  const w = windowsFor(s);
+  const claim = w.claim(id, pid);
+  if (!claim.ok) {
+    if (claim.reason === "already_adopted") return refuse(failure("adopt_already", { pid, ...(claim.by !== undefined && { by: claim.by }) }));
+    if (claim.reason === "window_closed") return refuse(failure("adopt_window_closed", { id, pid, policy: s.config().leftovers }));
+    const reported = (orig.leftovers ?? []).map((l) => l.pid).join(", ") || "none";
+    return refuse(failure("adopt_unknown_pid", { id, pid, reported }));
+  }
+  const l = claim.leftover;
+  const release = (message: string): AdoptResult => {
+    w.release(id, pid);
+    return refuse(message);
+  };
+  const same = identify(pid, l.start);
+  if (same === "gone") return release(failure("adopt_gone", { id, pid }));
+  if (same === "reused") return release(failure("adopt_reused", { id, pid }));
+  if (same === "unknown") return release(failure("adopt_unverifiable", { id, pid }));
+  const limit = s.config().maxRunningTasks;
+  if (s.registry.running().length >= limit) return release(failure("task_limit", { limit }));
+
+  const output = l.kind === "group" && orig.logPath !== undefined && !orig.logDegraded ? "log" : "unavailable";
+  const spec: TaskSpec = {
+    command: l.command,
+    cwd: orig.spec.cwd,
+    label: `adopted from ${id}`,
+    hardTimeoutMs: null,
+    bgTimeoutMs: null,
+    notify: orig.spec.notify,
+    startInBackground: true,
+    adopted: { from: id, output },
+  };
+  const task = s.registry.create(spec);
+  s.ui.refresh();
+  const handle = createAdoptedHandle(s, pid, l.start);
+  const rt: TaskRuntime = { tail: createTailBuffer(s.config().output.ringBytes), timers: [], handle };
+  rt.onOutput = (chunk) => s.monitors.onOutput(task.id, chunk);
+  s.runtime.set(task.id, rt);
+  s.registry.dispatch(task.id, { type: "pid", pid });
+  if (output === "log") s.registry.dispatch(task.id, { type: "log_path", path: orig.logPath! });
+  w.commit(id, pid, task.id);
+  void handle.exited.then((info) => {
+    try {
+      s.registry.dispatch(task.id, { type: "exit", code: info.code, signal: info.signal, at: s.clock.now() });
+    } catch (e) {
+      s.ui.notify(failure("listener_failed", { id: task.id, error: e instanceof Error ? e.message : String(e) }), "error");
+    }
+    evictFinished(s);
+  });
+  return { ok: true, task: s.registry.get(task.id) ?? task, leftover: l };
+}
+
+/** True for a task that wraps an adopted process: the shutdown backstop must not treat its pid as a process group id. */
+export const isAdopted = (t: Task): boolean => t.spec.adopted !== undefined;
+
