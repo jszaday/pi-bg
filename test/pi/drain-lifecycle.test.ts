@@ -63,7 +63,7 @@ describe("startTask with a draining runner (#47)", () => {
     expect(closes).toEqual(["bg1"]);
   });
 
-  it("keeps logging after the output ring was evicted by later tasks", async () => {
+  it("holds eviction back while a task drains, keeps logging, and evicts it once the drain ends", async () => {
     const { h, tasks } = setup();
     const first = startTask(h.s, spec("server"));
     if (!first.ok) throw new Error(first.message);
@@ -76,9 +76,34 @@ describe("startTask with a draining runner (#47)", () => {
       tasks[i + 1].endDrain();
       await h.flush();
     }
+    expect(h.s.runtime.get("bg1")?.evicted).toBeUndefined(); // negative control: the ring stays while the log may still fail
+    tasks[0].sink(enc("late\n"), "stdout");
+    expect(h.logs.contents("bg1")).toBe("late\n");
+    h.logs.failWrites("disk full");
+    tasks[0].sink(enc("lost-from-log\n"), "stdout");
+    expect(h.s.registry.get("bg1")?.logDegraded).toBe(true);
+    expect(sc(await h.pi.callTool("bg_output", { id: "bg1" })).output).toBe("late\nlost-from-log"); // the ring still answers
+    tasks[0].endDrain();
+    await h.flush();
+    expect(h.s.runtime.get("bg1")?.evicted).toBeUndefined(); // a degraded log is never evicted from
+  });
+
+  it("evicts a finished task right after its drain ends", async () => {
+    const { h, tasks } = setup();
+    const first = startTask(h.s, spec("server"));
+    if (!first.ok) throw new Error(first.message);
+    tasks[0].exit();
+    await h.flush();
+    for (let i = 0; i < MAX_FINISHED_RUNTIME + 1; i++) {
+      const r = startTask(h.s, spec(`t${i}`));
+      if (!r.ok) throw new Error(r.message);
+      tasks[i + 1].exit();
+      tasks[i + 1].endDrain();
+      await h.flush();
+    }
+    tasks[0].endDrain();
+    await h.flush();
     expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
-    tasks[0].sink(enc("after-eviction\n"), "stdout");
-    expect(h.logs.contents("bg1")).toBe("after-eviction\n");
   });
 
   it("bg_output withholds a half-written last line of an exited task while it drains, and releases it afterwards", async () => {
@@ -94,7 +119,7 @@ describe("startTask with a draining runner (#47)", () => {
     expect(sc(await h.pi.callTool("bg_output", { id: "bg1", since: 0 })).output).toBe("one\ntw");
   });
 
-  it("an evicted task that still drains keeps withholding its half-written line (bg_output and tail)", async () => {
+  it("a task that still drains among many finished ones keeps withholding its half-written line (bg_output and tail)", async () => {
     const { h, tasks } = setup();
     const first = startTask(h.s, spec("server"));
     if (!first.ok) throw new Error(first.message);
@@ -108,7 +133,6 @@ describe("startTask with a draining runner (#47)", () => {
       tasks[i + 1].endDrain();
       await h.flush();
     }
-    expect(h.s.runtime.get("bg1")?.evicted).toBe(true);
     const a = sc(await h.pi.callTool("bg_output", { id: "bg1", since: 0 }));
     expect(a.output).toBe("one");
     tasks[0].sink(enc("o\n"), "stdout");

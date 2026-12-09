@@ -156,7 +156,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
 
   if (handle.drained) {
     rt.draining = true;
-    void handle.drained.then(() => { delete rt.draining; });
+    void handle.drained.then(() => { delete rt.draining; evictFinished(s); }); // eviction was held back while the log was still being written
   }
   void handle.exited.then(async (info) => {
     clearTimers();
