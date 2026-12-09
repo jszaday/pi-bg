@@ -19,6 +19,20 @@ export interface TaskSpec {
   toolCallId?: string;
 }
 
+/**
+ * A process that outlived its task (issue #40). Identified by `pid` plus `start` (the process start time as the platform reports it,
+ * an opaque string): a later step that acts on it must re-check both, so a reused pid is never hit.
+ * `group`: still in the task's process group (a job started with `&`; it keeps writing to the task's log). `escaped`: left the group
+ * (setsid, daemon); it survives bg_kill and shutdown.
+ */
+export interface Leftover {
+  pid: number;
+  start: string;
+  pgid: number;
+  kind: "group" | "escaped";
+  command: string;                // args, cut at 200 chars
+}
+
 export interface Task {
   id: TaskId;
   spec: TaskSpec;
@@ -38,6 +52,7 @@ export interface Task {
   notifyStatus: NotifyStatus;
   notifyRedelivered: boolean;
   error?: string;                 // spawn_failed cause
+  leftovers?: Leftover[];         // processes still alive when the task ended; absent when none or when the scan was unavailable
 }
 
 export type TaskEvent =
@@ -47,7 +62,7 @@ export type TaskEvent =
   | { type: "log_path"; path: string }
   | { type: "kill_requested"; cause: KillCause; at: number }
   | { type: "hard_timeout"; at: number }
-  | { type: "exit"; code: number | null; signal: string | null; at: number }
+  | { type: "exit"; code: number | null; signal: string | null; at: number; leftovers?: Leftover[] }
   | { type: "spawn_failed"; error: string; at: number }
   | { type: "log_degraded"; error: string }
   | { type: "notify_status"; status: NotifyStatus };
@@ -56,7 +71,7 @@ export interface TaskSummary {
   id: TaskId; label?: string; command: string /* cut at 200 chars */; state: TaskState;
   startedAt: string /* ISO */; runtimeS: number; exitCode?: number | null; signal?: string | null;
   pid?: number; totalBytes: number; notify: NotifyLevel; notified: boolean; logPath?: string;
-  logDegraded: boolean; lastLines?: string[];
+  logDegraded: boolean; lastLines?: string[]; leftovers?: Leftover[];
 }
 
 export interface Clock {

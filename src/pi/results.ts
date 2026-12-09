@@ -22,6 +22,7 @@ export interface WireTaskSummary {
   log_path?: string;
   log_degraded: boolean;
   last_lines?: string[];
+  leftovers?: { pid: number; start: string; pgid: number; kind: "group" | "escaped"; command: string }[];
 }
 export interface WireStatus {
   tasks: WireTaskSummary[];
@@ -109,6 +110,7 @@ export function wireSummary(t: TaskSummary): WireTaskSummary {
   if (t.pid !== undefined) w.pid = t.pid;
   if (t.logPath !== undefined) w.log_path = t.logPath;
   if (t.lastLines !== undefined) w.last_lines = t.lastLines;
+  if (t.leftovers !== undefined) w.leftovers = t.leftovers.map((l) => ({ ...l }));
   return w;
 }
 

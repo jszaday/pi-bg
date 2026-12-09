@@ -14,6 +14,7 @@ import type {
   TimerHandle,
   UiSink,
 } from "../contract.js";
+import type { ProcEntry } from "../core/leftovers.js";
 import { createTailBuffer } from "../core/tail.js";
 import { isTerminal } from "../core/task.js";
 import type { MonitorPolicy } from "../core/monitor-policy.js";
@@ -79,6 +80,8 @@ export type Reaper = { watch(pid: number, pgid: number): void; unwatch(pgid: num
 /** Optional additions to Services (kept optional so test doubles stay small). */
 export interface ServicesExtras {
   reaper?: Reaper | null;
+  /** Process-table scan for leftover reporting (issue #40); absent or null: leftovers are not reported. */
+  procs?: (() => Promise<ProcEntry[] | null>) | null;
   /** When set and returning a string, pi-bg is inactive (Windows, bash owned by another extension): bg_* tools answer with that text (built by W8 from format `failure(...)`). `config().enabled === false` is handled by the tools themselves via failure("inactive"). */
   inactiveReason?: () => string | undefined;
 }
