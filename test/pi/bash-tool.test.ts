@@ -1,3 +1,4 @@
+import { windowsFor } from "../../src/pi/adopt.js";
 import { describe, expect, it, vi } from "vitest";
 import { FOREGROUND_LEFTOVER_WAIT_MS, registerBashTool } from "../../src/pi/bash-tool.js";
 import { FakePi } from "../fakes/index.js";
@@ -325,6 +326,7 @@ describe("bash tool: leftovers of a foreground command (#40)", () => {
   function withProcs(procs: () => Promise<unknown>) {
     const t = setup();
     (t.env.s as unknown as { procs: unknown }).procs = procs;
+    t.env.s.identify = () => "same";
     return t;
   }
 
@@ -338,6 +340,25 @@ describe("bash tool: leftovers of a foreground command (#40)", () => {
     expect(text(r as never)).toContain("hi\n");
     expect(text(r as never)).toContain("1 process(es) outlived the task");
     expect(text(r as never)).toContain("sleep 300");
+    expect(text(r as never)).toContain("bg_adopt with id bg1");
+    expect(windowsFor(env.s).isReported("bg1")).toBe(true); // the pid was in the result: a stop policy may act after the agent's next turn (#46)
+  });
+
+  it("a report that arrives after the 250 ms bound was not shown to the agent: the window stays unreported", async () => {
+    let release!: (t: unknown[]) => void;
+    const { env, call } = withProcs(() => new Promise((r) => (release = r as never)));
+    env.runner.script([{ at: 0, chunk: "hi\n" }, { at: 10, exit: EXIT0 }]);
+    const p = call({ command: "sleep 300 & echo hi" });
+    await w6bFlush();
+    env.clock.advance(10);
+    await w6bFlush();
+    env.clock.advance(FOREGROUND_LEFTOVER_WAIT_MS);
+    expect(text((await p) as never)).toContain("did not finish in time");
+    release([groupMember(10_000)]);
+    await w6bFlush();
+    expect(env.s.registry.get("bg1")!.leftovers).toHaveLength(1);
+    expect(windowsFor(env.s).isReported("bg1")).toBe(false); // adoptable via bg_status, never stopped
+    expect(windowsFor(env.s).claim("bg1", 10_001).ok).toBe(true);
   });
 
   it("negative control: no leftover leaves the result unchanged", async () => {

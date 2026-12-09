@@ -1,9 +1,8 @@
 // Issue #46, pure core: identity comparison, adoption windows (fake clock) and the stop policy (fake process table).
 import { describe, expect, it } from "vitest";
-import type { Leftover, Task } from "../../src/contract.js";
-import { AdoptionWindows, compareIdentity, stopLeftover, windowBound, WINDOW_TIMER_MS } from "../../src/core/adopt.js";
+import type { Leftover } from "../../src/contract.js";
+import { AdoptionWindows, compareIdentity, stopLeftover, WINDOW_TIMER_MS } from "../../src/core/adopt.js";
 import type { ProcEntry } from "../../src/core/leftovers.js";
-import { newTask } from "../../src/core/task.js";
 import { FakeClock } from "../fakes/clock.js";
 import { FakeProcTable } from "../fakes/proctable.js";
 
@@ -118,19 +117,47 @@ describe("AdoptionWindows", () => {
   });
 });
 
-describe("windowBound", () => {
-  const spec = { command: "c", cwd: "/", hardTimeoutMs: null, bgTimeoutMs: null, notify: "done" as const, startInBackground: false };
-  const done = (over: Partial<Task>): Task => ({ ...newTask("bg1", spec, 0), state: "exited", exitCode: 0, ...over });
-  it("a foreground task's report is in the tool result: turn bound", () => expect(windowBound(done({}))).toEqual({ kind: "turn" }));
-  it("a backgrounded task with a due notification: turn bound", () => expect(windowBound(done({ handoffReason: "requested" }))).toEqual({ kind: "turn" }));
-  it("notifications off: timer bound", () => {
-    const t = done({ handoffReason: "requested", spec: { ...spec, notify: "off" } });
-    expect(windowBound(t)).toEqual({ kind: "timer", ms: WINDOW_TIMER_MS });
+describe("report delivery", () => {
+  const make = () => {
+    const clock = new FakeClock();
+    const closed: { id: string; reported: boolean }[] = [];
+    const w = new AdoptionWindows(clock, (id, _l, reported) => closed.push({ id, reported }));
+    return { clock, closed, w };
+  };
+
+  it("an unreported window is timer-bound: turns do not close it, the timer does, and onClose says unreported", () => {
+    const { w, clock, closed } = make();
+    w.open("bg1", [left(7)], { kind: "timer", ms: WINDOW_TIMER_MS });
+    w.turnStart();
+    w.turnEnd();
+    expect(closed).toEqual([]);
+    clock.advance(WINDOW_TIMER_MS);
+    expect(closed).toEqual([{ id: "bg1", reported: false }]);
   });
-  it("notify error and a clean exit sends nothing: timer bound; a failure does notify", () => {
-    const spec2 = { ...spec, notify: "error" as const };
-    expect(windowBound(done({ handoffReason: "requested", spec: spec2 })).kind).toBe("timer");
-    expect(windowBound(done({ handoffReason: "requested", spec: spec2, exitCode: 1 })).kind).toBe("turn");
+
+  it("markReported makes it turn-bound: the timer no longer closes it, the next full turn does, and onClose says reported", () => {
+    const { w, clock, closed } = make();
+    w.open("bg1", [left(7)], { kind: "timer", ms: WINDOW_TIMER_MS });
+    expect(w.isReported("bg1")).toBe(false);
+    w.markReported("bg1");
+    expect(w.isReported("bg1")).toBe(true);
+    clock.advance(WINDOW_TIMER_MS * 2);
+    expect(closed).toEqual([]);
+    w.turnEnd(); // the turn in progress when it was reported
+    expect(closed).toEqual([]);
+    w.turnStart();
+    w.turnEnd();
+    expect(closed).toEqual([{ id: "bg1", reported: true }]);
+  });
+
+  it("markReported on an unknown or already closed window changes nothing", () => {
+    const { w, clock, closed } = make();
+    w.markReported("bg9");
+    w.open("bg1", [left(7)], { kind: "timer", ms: 5 });
+    clock.advance(5);
+    w.markReported("bg1");
+    expect(w.isReported("bg1")).toBe(false);
+    expect(closed).toEqual([{ id: "bg1", reported: false }]);
   });
 });
 

@@ -3,7 +3,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ExitInfo, Leftover, ProcessHandle, Task, TaskId, TaskSpec, TimerHandle } from "../contract.js";
-import { AdoptionWindows, stopLeftover, windowBound, type StopOutcome } from "../core/adopt.js";
+import { AdoptionWindows, stopLeftover, WINDOW_TIMER_MS, type StopOutcome } from "../core/adopt.js";
 import { failure, leftoversStoppedText } from "../core/format.js";
 import { createTailBuffer } from "../core/tail.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
@@ -27,17 +27,21 @@ const windows = new WeakMap<Services, AdoptionWindows>();
 export function windowsFor(s: Services): AdoptionWindows {
   const have = windows.get(s);
   if (have) return have;
-  const w = new AdoptionWindows(s.clock, (taskId, unclaimed) => {
-    if (s.config().leftovers === "stop") void stopUnclaimed(s, taskId, unclaimed);
+  const w = new AdoptionWindows(s.clock, (taskId, unclaimed, reported) => {
+    // A leftover whose pid was never shown to the agent is never stopped: it had no chance to adopt it.
+    if (reported && s.config().leftovers === "stop") void stopUnclaimed(s, taskId, unclaimed);
   });
   windows.set(s, w);
   return w;
 }
 
-/** Called when a task's leftovers were attached: they can be adopted until the window closes. No-op where processes cannot be identified. */
+/**
+ * Called when a task's leftovers were attached: they can be adopted until the window closes. The window starts timer-bound and unreported; the report's
+ * delivery (`reportDelivered`) makes it end with the agent's next turn and lets `stop` act. No-op where processes cannot be identified.
+ */
 export function openLeftoverWindow(s: Services, task: Task): void {
   if (!s.identify || !task.leftovers?.length) return;
-  windowsFor(s).open(task.id, task.leftovers, windowBound(task));
+  windowsFor(s).open(task.id, task.leftovers, { kind: "timer", ms: WINDOW_TIMER_MS });
 }
 
 async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[]): Promise<void> {
@@ -54,6 +58,11 @@ async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[])
   } catch (e) {
     s.ui.notify(failure("kill_failed", { id: taskId, error: e instanceof Error ? e.message : String(e) }), "warning");
   }
+}
+
+/** The leftover report of `taskId` was put in front of the agent (built into a foreground result or a notification). */
+export function reportDelivered(s: Services, taskId: TaskId): void {
+  windows.get(s)?.markReported(taskId);
 }
 
 /** Turn boundaries close windows; shutdown drops them (every adopted task is stopped by the normal shutdown path, and unadopted leftovers are not touched then). */
@@ -98,20 +107,31 @@ export function createAdoptedHandle(s: Services, pid: number, start: string): Pr
     if (id === "gone" || id === "reused") finish();
     return id === "same";
   };
+  let fast = false; // after a signal the exit is expected soon: poll at the short interval even where a read is expensive
+  const interval = (): number => (fast ? ADOPT_POLL_MS : (s.identifyPollMs ?? ADOPT_POLL_MS));
   const poll = (): void => {
     pollTimer = undefined;
     if (!stillSame()) return;
+    pollTimer = s.clock.setTimeout(poll, interval());
+    unref(pollTimer);
+  };
+  pollTimer = s.clock.setTimeout(poll, interval());
+  unref(pollTimer);
+  const speedUp = (): void => {
+    fast = true;
+    if (done) return;
+    if (pollTimer !== undefined) s.clock.clearTimeout(pollTimer);
     pollTimer = s.clock.setTimeout(poll, ADOPT_POLL_MS);
     unref(pollTimer);
   };
-  pollTimer = s.clock.setTimeout(poll, ADOPT_POLL_MS);
-  unref(pollTimer);
 
   return {
     pid,
     exited,
+    probe: () => (done ? "gone" : identify(pid, start)),
     kill(sig) {
       if (!stillSame()) return;
+      speedUp();
       if (sig === "kill") {
         if (killTimer !== undefined) s.clock.clearTimeout(killTimer);
         killTimer = undefined;

@@ -1,9 +1,8 @@
 // Adopting leftover processes and stopping the ones nobody adopts (issue #46; DESIGN section 12 "Adopting leftovers").
 // Pure: time from the injected clock, process identity and signals through ports, so every path runs against a fake process table.
 
-import type { Clock, Leftover, Task, TaskId, TimerHandle } from "../contract.js";
+import type { Clock, Leftover, TaskId, TimerHandle } from "../contract.js";
 import type { ProcEntry } from "./leftovers.js";
-import { isNotificationDue } from "./notify-policy.js";
 
 /** Whether a (pid, start time) pair still names the process that was reported. `unknown`: the process table could not be read. */
 export type Identity = "same" | "gone" | "reused" | "unknown";
@@ -16,17 +15,8 @@ export function compareIdentity(entry: ProcEntry | null, start: string): Identit
 
 export type WindowBound = { kind: "turn" } | { kind: "timer"; ms: number };
 
-/** Upper bound of a timer-bounded window (notifications off or not due: nothing tells the agent about the report, so a turn boundary would be arbitrary). */
+/** Upper bound of a window whose report has not reached the agent: it may still adopt (it can see the pid in bg_status), but nothing is stopped at the close. */
 export const WINDOW_TIMER_MS = 60_000;
-
-/**
- * How long a task's leftovers may be adopted. A task whose report reaches the agent (a foreground result, or a due notification) is open until the end of the agent's
- * next turn; otherwise a timer bounds it.
- */
-export function windowBound(t: Task): WindowBound {
-  const reported = t.handoffReason === undefined || isNotificationDue(t);
-  return reported ? { kind: "turn" } : { kind: "timer", ms: WINDOW_TIMER_MS };
-}
 
 type EntryState = "open" | "claimed" | "adopted" | "closed";
 interface Entry {
@@ -40,6 +30,8 @@ interface Window {
   /** Turn windows close at the end of the first turn that started after they opened. */
   armed: boolean;
   closed: boolean;
+  /** The report naming these pids was delivered to the agent (a foreground result or a notification carried it). Only then may `stop` act when the window closes. */
+  reported: boolean;
   timer?: TimerHandle;
 }
 
@@ -48,15 +40,16 @@ export type ClaimResult =
   | { ok: false; reason: "unknown_pid" | "window_closed" | "already_adopted"; by?: TaskId };
 
 /**
- * Adoption windows, one per task whose leftovers were reported. `claim` takes a pid for adoption (refusing a second claim), `commit` or `release` settles it.
- * When a window closes, `onClose` receives the leftovers nobody claimed (once per window).
+ * Adoption windows, one per task whose leftovers were attached. A window starts timer-bound and unreported; `markReported` (the report reached the agent)
+ * makes it turn-bound. `claim` takes a pid for adoption (refusing a second claim), `commit` or `release` settles it.
+ * When a window closes, `onClose` receives the leftovers nobody claimed and whether the report was delivered (once per window).
  */
 export class AdoptionWindows {
   private readonly windows = new Map<TaskId, Window>();
 
   constructor(
     private readonly clock: Clock,
-    private readonly onClose: (taskId: TaskId, unclaimed: Leftover[]) => void,
+    private readonly onClose: (taskId: TaskId, unclaimed: Leftover[], reported: boolean) => void,
   ) {}
 
   open(taskId: TaskId, leftovers: Leftover[], bound: WindowBound): void {
@@ -64,9 +57,25 @@ export class AdoptionWindows {
     if (prior?.timer !== undefined) this.clock.clearTimeout(prior.timer);
     const entries = new Map<number, Entry>();
     for (const l of leftovers) entries.set(l.pid, { leftover: l, state: "open" });
-    const w: Window = { entries, bound, armed: false, closed: false };
+    const w: Window = { entries, bound, armed: false, closed: false, reported: false };
     this.windows.set(taskId, w);
     if (bound.kind === "timer") w.timer = this.clock.setTimeout(() => this.close(taskId, w), bound.ms);
+  }
+
+  /** The report listing the task's leftovers reached the agent: the window now ends with the agent's next turn instead of the timer, and `stop` may act at its close. */
+  markReported(taskId: TaskId): void {
+    const w = this.windows.get(taskId);
+    if (!w || w.closed || w.reported) return;
+    w.reported = true;
+    if (w.timer !== undefined) this.clock.clearTimeout(w.timer);
+    w.timer = undefined;
+    w.bound = { kind: "turn" };
+    w.armed = false;
+  }
+
+  /** Whether the task's report was delivered to the agent (false when there is no window). */
+  isReported(taskId: TaskId): boolean {
+    return this.windows.get(taskId)?.reported ?? false;
   }
 
   /** A turn began: windows opened before it now end with it. */
@@ -120,7 +129,7 @@ export class AdoptionWindows {
       unclaimed.push(e.leftover);
     }
     // The window stays in the map, closed, so a late bg_adopt gets "window closed" and not "unknown pid".
-    if (unclaimed.length > 0) this.onClose(taskId, unclaimed);
+    if (unclaimed.length > 0) this.onClose(taskId, unclaimed, w.reported);
   }
 }
 

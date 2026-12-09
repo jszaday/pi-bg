@@ -106,6 +106,8 @@ export interface ProcessHandle {
   drained?: Promise<void>;
   /** Present only when the process was started with `RunSpec.stdin`. Writes `data`; `eof` then closes stdin. Returns `{ error }` (the cause) when stdin cannot take the write: already closed, or the program closed it. */
   writeStdin?(data: Uint8Array, eof: boolean): { error: string } | undefined;
+  /** Adopted processes only (issue #46): re-reads the process; `unknown` means it could not be read, so `kill` would send nothing. */
+  probe?(): "same" | "gone" | "reused" | "unknown";
   kill(signal: KillSignal): void;       // idempotent; sends the signal to the group and the RUNNER escalates to "kill" after its termGraceMs (except for "kill" itself); every signal acts as "kill" if !gracefulTerm
 }
 export interface ProcessRunner {

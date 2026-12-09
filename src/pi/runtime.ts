@@ -90,6 +90,8 @@ export interface ServicesExtras {
   pidAlive?: (pid: number) => boolean;
   /** Re-reads one process and says whether `pid` still has start time `start` (issue #46). Absent: leftovers cannot be adopted or stopped. */
   identify?: ((pid: number, start: string) => Identity) | null;
+  /** How often an adopted task's identity is re-read, ms. Linux reads one `/proc` file (cheap); elsewhere each read forks `ps` on the main thread, so the interval is much longer. Absent: 500. */
+  identifyPollMs?: number;
   /** Sends a signal to one pid; absent: `process.kill`. A seam for tests. */
   signalPid?: (pid: number, signal: NodeJS.Signals) => void;
   /** When set and returning a string, pi-bg is inactive (Windows, bash owned by another extension): bg_* tools answer with that text (built by W8 from format `failure(...)`). `config().enabled === false` is handled by the tools themselves via failure("inactive"). */

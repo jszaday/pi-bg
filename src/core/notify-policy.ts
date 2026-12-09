@@ -126,16 +126,11 @@ export class NotificationPolicy {
   }
 
   private isDue(t: Task): boolean {
-    return isNotificationDue(t);
+    const level = t.spec.notify;
+    if (level === "off") return false;
+    if (t.state === "killed") return level === "done" && !(t.killCause !== undefined && QUIET_KILLS.has(t.killCause));
+    if (level === "done") return true;
+    // level "error": non-zero exit, death by signal, hard timeout, spawn failure
+    return isErrorOutcome(t);
   }
-}
-
-/** True when a finished task's outcome earns a notification at its notify level (also tells bg_adopt whether the leftover report reaches the agent that way). */
-export function isNotificationDue(t: Task): boolean {
-  const level = t.spec.notify;
-  if (level === "off") return false;
-  if (t.state === "killed") return level === "done" && !(t.killCause !== undefined && QUIET_KILLS.has(t.killCause));
-  if (level === "done") return true;
-  // level "error": non-zero exit, death by signal, hard timeout, spawn failure
-  return isErrorOutcome(t);
 }

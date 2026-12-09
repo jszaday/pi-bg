@@ -6,7 +6,7 @@ import type { NotificationPolicy } from "../core/notify-policy.js";
 import { MONITOR_TYPE, NOTIFICATION_TYPE, type MonitorDetails, type NotificationDetails } from "./runtime.js";
 
 /** `onError` receives a failed send (for example a stale `pi` after reload); the policy has already marked the task sent. */
-export function createNotificationSink(pi: ExtensionAPI, onError?: (e: unknown) => void): NotificationSink {
+export function createNotificationSink(pi: ExtensionAPI, onError?: (e: unknown) => void, onLeftoversReported?: (taskId: string) => void): NotificationSink {
   return {
     send(batch, opts) {
       const details: NotificationDetails = { taskIds: batch.items.map((i) => i.task.id), batch };
@@ -16,6 +16,7 @@ export function createNotificationSink(pi: ExtensionAPI, onError?: (e: unknown) 
           // S5: nextTurn never wakes an idle agent, so triggerTurn is not passed for it.
           { deliverAs: opts.deliverAs, triggerTurn: opts.deliverAs === "nextTurn" ? false : opts.triggerTurn },
         );
+        for (const i of batch.items) if (i.task.leftovers?.length) onLeftoversReported?.(i.task.id); // the report text carried the pids (#46)
       } catch (e) {
         onError?.(e);
       }

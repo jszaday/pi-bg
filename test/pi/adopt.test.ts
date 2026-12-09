@@ -1,7 +1,7 @@
 // Issue #46: bg_adopt, the adoption window and the leftovers policy, over the fakes (fake clock, fake process table).
 import { describe, expect, it } from "vitest";
 import type { Leftover, Task } from "../../src/contract.js";
-import { installAdoptionHooks, openLeftoverWindow } from "../../src/pi/adopt.js";
+import { installAdoptionHooks, openLeftoverWindow, reportDelivered } from "../../src/pi/adopt.js";
 import { registerBgTools } from "../../src/pi/bg-tools.js";
 import { killAll } from "../../src/pi/lifecycle.js";
 import { FakeProcTable } from "../fakes/proctable.js";
@@ -19,12 +19,13 @@ interface Env {
 }
 
 /** A finished task `bg1` that left `leftovers`, registered the way the starter does after its exit scan. */
-async function setup(leftovers: Leftover[], opts: { policy?: "report" | "stop"; notify?: "off" | "error" | "done"; log?: boolean; identify?: boolean } = {}): Promise<Env> {
+async function setup(leftovers: Leftover[], opts: { policy?: "report" | "stop"; notify?: "off" | "error" | "done"; log?: boolean; identify?: boolean; unreported?: boolean; pollMs?: number } = {}): Promise<Env> {
   const h = makeHarness();
   const procs = new FakeProcTable();
   for (const l of leftovers) procs.add(l.pid, l.start);
   h.s.identify = opts.identify === false ? null : procs.identify;
   h.s.signalPid = procs.signalPid;
+  if (opts.pollMs !== undefined) h.s.identifyPollMs = opts.pollMs;
   h.config.leftovers = opts.policy ?? "report";
   registerBgTools(h.pi.asExtensionAPI(), h.s);
   installAdoptionHooks(h.pi.asExtensionAPI(), h.s);
@@ -32,6 +33,7 @@ async function setup(leftovers: Leftover[], opts: { policy?: "report" | "stop"; 
   await h.flush();
   const done = h.s.registry.dispatch("bg1", { type: "leftovers", leftovers });
   openLeftoverWindow(h.s, done);
+  if (!opts.unreported) reportDelivered(h.s, "bg1"); // the report was built into a result or a notification
   return {
     h,
     procs,
@@ -243,19 +245,24 @@ describe("bg_adopt refusals (cause and action in every message)", () => {
 });
 
 describe("the adoption window", () => {
-  it("with notifications off a timer bounds it, not a turn", async () => {
-    const e = await setup([left(7)], { notify: "off" });
-    // handoff happened (startInBackground), notify off: the report is not delivered by a notification
-    await e.h.pi.emit("turn_start", {});
-    await e.h.pi.emit("turn_end", {});
-    await e.h.pi.emit("turn_start", {});
-    await e.h.pi.emit("turn_end", {});
+  it("an unreported window (no result or notification carried the pids) is bounded by a timer, not by turns", async () => {
+    const e = await setup([left(7)], { unreported: true });
+    for (let i = 0; i < 2; i++) {
+      await e.h.pi.emit("turn_start", {});
+      await e.h.pi.emit("turn_end", {});
+    }
     expect((await e.adopt(7)).ok).toBe(true); // turns do not close it
-    const e2 = await setup([left(9)], { notify: "off" });
+    const e2 = await setup([left(9)], { unreported: true });
     e2.h.clock.advance(59_999);
     expect(e2.procs.alive(9)).toBe(true);
     e2.h.clock.advance(1);
     expect((await e2.adopt(9)) as { ok: boolean }).toMatchObject({ ok: false });
+  });
+
+  it("a reported window ends with the agent's next turn, not the timer", async () => {
+    const e = await setup([left(7)]);
+    e.h.clock.advance(120_000);
+    expect((await e.adopt(7)).ok).toBe(true);
   });
 });
 
@@ -321,12 +328,17 @@ describe("leftovers policy when the window closes", () => {
     expect(e.h.ui.msgs.some((m) => /Could not read the process table to check pid 7/.test(m) && /Action:/.test(m))).toBe(true);
   });
 
-  it("stop with the timer bound (notifications off) stops at the timer", async () => {
-    const e = await setup([left(7)], { policy: "stop", notify: "off" });
+  it("stop never stops a leftover whose pid was not shown to the agent: not at the timer, not after turns", async () => {
+    const e = await setup([left(7)], { policy: "stop", unreported: true });
     await closeWindow(e);
+    e.h.clock.advance(120_000);
+    await e.h.flush();
     expect(e.procs.signals).toEqual([]);
-    e.h.clock.advance(60_000);
-    expect(e.procs.signals).toEqual([{ pid: 7, signal: "SIGTERM" }]);
+    expect(e.procs.alive(7)).toBe(true);
+    // the same setup with the report delivered does stop it (the negative control for the line above)
+    const e2 = await setup([left(7)], { policy: "stop" });
+    await closeAfterReport(e2);
+    expect(e2.procs.signals).toEqual([{ pid: 7, signal: "SIGTERM" }]);
   });
 
   it("the setting is read when the window closes", async () => {
@@ -342,5 +354,68 @@ describe("leftover report text", () => {
     const e = await setup([left(7)]);
     const st = await e.h.pi.callTool("bg_status", { id: "bg1" });
     expect((st.content[0] as { text: string }).text).toContain("bg_adopt with id bg1");
+  });
+});
+
+describe("identity polling cost and bg_kill on an unverifiable process", () => {
+  it("where reads are expensive the poll interval is long, and a signal speeds it up so bg_kill still ends promptly", async () => {
+    const e = await setup([left(7)], { pollMs: 5000 });
+    await e.adopt(7);
+    e.procs.remove(7);
+    e.h.clock.advance(4999);
+    await e.h.flush();
+    expect(e.h.s.registry.get("bg2")!.state).toBe("background"); // not yet noticed (negative control for the short interval)
+    e.h.clock.advance(1);
+    await e.h.flush();
+    expect(e.h.s.registry.get("bg2")!.state).toBe("exited");
+
+    const e2 = await setup([left(7)], { pollMs: 5000 });
+    await e2.adopt(7);
+    const p = e2.h.pi.callTool("bg_kill", { id: "bg2" });
+    await e2.h.flush();
+    e2.h.clock.advance(500);
+    const r = await p;
+    expect((r.structuredContent as { killed: string[] }).killed).toEqual(["bg2"]);
+  });
+
+  it("an unreadable process table: bg_kill sends nothing and says why, with the task left running", async () => {
+    const e = await setup([left(7)]);
+    await e.adopt(7);
+    e.procs.unreadable = true;
+    const r = await e.h.pi.callTool("bg_kill", { id: "bg2" });
+    const failed = (r.structuredContent as { killed: string[]; failed: { id: string; error: string }[] });
+    expect(failed.killed).toEqual([]);
+    expect(failed.failed).toHaveLength(1);
+    expect(failed.failed[0].error).toMatch(/no signal was sent/);
+    expect(failed.failed[0].error).toMatch(/Action: /);
+    expect(failed.failed[0].error).not.toMatch(/SIGTERM|grace/);
+    expect(e.procs.signals).toEqual([]);
+    expect(e.h.s.registry.get("bg2")!.state).toBe("background");
+    expect(e.h.s.registry.get("bg2")!.killCause).toBeUndefined();
+    e.procs.unreadable = false; // negative control: once readable, the same call stops it
+    const p = e.h.pi.callTool("bg_kill", { id: "bg2" });
+    await e.h.flush();
+    e.h.clock.advance(500);
+    expect(((await p).structuredContent as { killed: string[] }).killed).toEqual(["bg2"]);
+  });
+});
+
+describe("output texts are truthful about the log ending at the task's exit", () => {
+  it("adopting a group job says output after the exit is not captured and SIGPIPE is likely; no 'keeps writing' claim", async () => {
+    const e = await setup([left(7)]);
+    const r = (await e.adopt(7)) as { text: string };
+    expect(r.text).toMatch(/not captured/);
+    expect(r.text).toMatch(/SIGPIPE/);
+    expect(r.text).toMatch(/log to a file|run_in_background/);
+    expect(r.text).not.toMatch(/keeps writing/);
+    const st = await e.h.pi.callTool("bg_status", { id: "bg2" });
+    expect((st.content[0] as { text: string }).text).toMatch(/ends at that task's exit/);
+  });
+  it("the tool description carries the caveat", async () => {
+    const e = await setup([left(7)]);
+    const d = (e.h.pi.tools.get("bg_adopt") as { description: string }).description;
+    expect(d).toMatch(/not captured/);
+    expect(d).toMatch(/SIGPIPE/);
+    expect(d).toMatch(/only that pid, not its children/);
   });
 });
