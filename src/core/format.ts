@@ -57,6 +57,7 @@ export type FailureCode =
   | "wait_none"
   | "wait_timeout"
   | "kill_args"
+  | "kill_unverifiable"
   | "kill_signal_unsupported"
   | "adopt_no_output"
   | "adopt_unavailable"
@@ -131,7 +132,7 @@ export function leftoversText(list: Leftover[] | undefined, id?: TaskId): string
     (l) =>
       `  pid ${l.pid} (${l.kind === "group" ? "in the task's process group; killed at session end" : "left the process group; survives bg_kill and shutdown"}): ${truncate(l.command, 80)}`,
   );
-  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn; otherwise `;
+  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn (a job in the group has no output after the task exited: it is likely killed by SIGPIPE if it prints; prefer adopting jobs that log to a file); otherwise `;
   return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
 }
 
@@ -141,11 +142,15 @@ export function leftoversStoppedText(id: TaskId, done: { pid: number; outcome: "
   return `Stopped ${done.length} process(es) left by ${id} that nobody adopted (leftovers is stop): ${list}.`;
 }
 
+/** Why an adopted `&` job has no live output (own-spawn destroys a finished task's pipes). One text for the tool description, results and status. */
+export const ADOPT_LOG_CAVEAT =
+  "Output the process writes after the original task exited is not captured, and a job that writes to stdout or stderr after that point is likely killed by SIGPIPE; adopt servers that log to a file, or restart them with run_in_background.";
+
 /** Result of a successful bg_adopt. */
 export function adoptText(r: { id: TaskId; from: TaskId; pid: number; output: "log" | "unavailable"; logPath?: string }): string {
   const out =
     r.output === "log"
-      ? `Output: it keeps writing to ${r.from}'s log${r.logPath ? ` (${r.logPath})` : ""}; read it with bg_output on ${r.id}.`
+      ? `Output: bg_output on ${r.id} reads ${r.from}'s log${r.logPath ? ` (${r.logPath})` : ""}, which holds only what was written up to the moment ${r.from} exited. ${ADOPT_LOG_CAVEAT}`
       : "Output: unavailable, because the process left the task's process group and pi-bg has no stream to read.";
   return `Adopted pid ${r.pid} of ${r.from} as ${r.id}. It runs in the background: check it with bg_status, stop it with bg_kill (SIGTERM, then SIGKILL after the grace period); pi-bg also stops it at session end. Its exit is detected by watching the pid, so the exit code will be unknown.\n${out}`;
 }
@@ -154,7 +159,7 @@ export function adoptText(r: { id: TaskId; from: TaskId; pid: number; output: "l
 function adoptedNote(t: TaskSummary): string {
   const a = t.adopted!;
   return a.output === "log"
-    ? `Adopted from ${a.from}; its output is ${a.from}'s log. Exit code unknown (pi-bg is not the parent).`
+    ? `Adopted from ${a.from}; bg_output reads ${a.from}'s log, which ends at that task's exit. ${ADOPT_LOG_CAVEAT} Exit code unknown (pi-bg is not the parent).`
     : `Adopted from ${a.from}; output unavailable (it left the process group, so pi-bg has no stream to read). Exit code unknown (pi-bg is not the parent).`;
 }
 
@@ -465,6 +470,8 @@ export function failure(code: FailureCode, ctx: Record<string, string | number>)
       return `Could not read the process table to check that pid ${v(ctx, "pid")} is still the process ${v(ctx, "id")} left, so nothing was adopted. Action: make sure \`ps\` is installed and on PATH (on Linux /proc must be readable), then call bg_adopt again.`;
     case "leftover_unverified":
       return `Could not read the process table to check pid ${v(ctx, "pid")} (left by ${v(ctx, "id")}), so the leftovers setting stop did not signal it. Action: stop it manually with kill ${v(ctx, "pid")} if unwanted, and make sure \`ps\` is installed (on Linux /proc must be readable).`;
+    case "kill_unverifiable":
+      return `Could not read the process table to check that pid ${v(ctx, "pid")} (${v(ctx, "id")}, adopted) is still the adopted process, so no signal was sent and it keeps running. Action: make sure \`ps\` is installed and on PATH (on Linux /proc must be readable), then call bg_kill again, or stop it with kill ${v(ctx, "pid")}.`;
     case "kill_signal_unsupported":
       return `bg_kill cannot send SIG${v(ctx, "signal")} because the fallback runner (Pi's native operations) can only abort a task with SIGKILL. Action: call bg_kill with signal KILL or without signal, or restore the own-spawn runner (a startup warning says why it is not in use).`;
     case "write_no_stdin":

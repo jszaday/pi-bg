@@ -38,6 +38,11 @@ export async function killTasks(s: Services, which: TaskId[] | "all", cause: Kil
       });
       continue;
     }
+    if (handle.probe?.() === "unknown") {
+      // An adopted process that cannot be verified is never signalled; say so instead of waiting out a grace period that cannot start.
+      result.failed.push({ id, error: failure("kill_unverifiable", { id, pid: handle.pid ?? task.pid ?? 0 }) });
+      continue;
+    }
     s.registry.dispatch(id, { type: "kill_requested", cause, at: s.clock.now() });
     for (const timer of rt.timers.splice(0)) s.clock.clearTimeout(timer);
     handle.kill(signal);

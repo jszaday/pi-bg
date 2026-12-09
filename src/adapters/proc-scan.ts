@@ -87,9 +87,14 @@ export function pidAlive(pid: number): boolean {
 /** Synchronous identity probe for bg_adopt, the leftover stop policy and the adopted-task watcher (issue #46): is `pid` still the process that started at `start`? Null on Windows. */
 export type ProcIdentify = (pid: number, start: string) => Identity;
 
+const HAVE_PROC = process.platform === "linux" && existsSync("/proc/self/stat");
+
+/** Poll interval for the identity of an adopted task: cheap `/proc` reads twice a second, `ps` forks (blocking the main thread) every 5 s. */
+export const IDENTIFY_POLL_MS = HAVE_PROC ? 500 : 5000;
+
 /** Reads one process: its row, null when no such process, undefined when the read failed (the answer is then `unknown`, never a guess). */
 function readOne(pid: number): ProcEntry | null | undefined {
-  if (process.platform === "linux" && existsSync("/proc/self/stat")) {
+  if (HAVE_PROC) {
     try {
       return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"), readFileSync(`/proc/${pid}/cmdline`, "utf8")) ?? undefined;
     } catch (e) {

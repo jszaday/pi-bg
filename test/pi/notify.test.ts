@@ -69,6 +69,28 @@ describe("notification sink options per mode", () => {
   });
 });
 
+describe("leftover report delivery (#46)", () => {
+  const item = (id: string, leftovers?: unknown[]) => ({ task: { id, ...(leftovers && { leftovers }) } as never, tail: [] });
+  const leftover = { pid: 7, start: "s", pgid: 1, kind: "group", command: "sleep 9" };
+
+  it("reports the task id when the delivered notification carried leftovers, and only then", () => {
+    const pi = new FakePi();
+    const seen: string[] = [];
+    const sink = createNotificationSink(pi.asExtensionAPI(), undefined, (id) => seen.push(id));
+    sink.send({ items: [item("bg1", [leftover]), item("bg2"), item("bg3", [])], redelivery: false }, { deliverAs: "steer", triggerTurn: true });
+    expect(seen).toEqual(["bg1"]);
+  });
+
+  it("a failed send did not show the agent anything: nothing is reported", () => {
+    const pi = new FakePi();
+    pi.sendMessage = () => { throw new Error("stale"); };
+    const seen: string[] = [];
+    const sink = createNotificationSink(pi.asExtensionAPI(), () => undefined, (id) => seen.push(id));
+    sink.send({ items: [item("bg1", [leftover])], redelivery: false }, { deliverAs: "steer", triggerTurn: true });
+    expect(seen).toEqual([]);
+  });
+});
+
 describe("ack and loss wiring", () => {
   const customEnd = (ids: string[]) => ({ type: "message_end", message: { role: "custom", customType: NOTIFICATION_TYPE, details: { taskIds: ids } } });
 
