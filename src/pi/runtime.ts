@@ -47,7 +47,7 @@ export function evictFinished(s: Services, keep = MAX_FINISHED_RUNTIME): void {
   const held: { rt: TaskRuntime; endedAt: number }[] = [];
   for (const [id, rt] of s.runtime) {
     const t = s.registry.get(id);
-    if (!t || rt.evicted || !isTerminal(t) || t.logPath === undefined || t.logDegraded) continue;
+    if (!t || rt.evicted || rt.draining || !isTerminal(t) || t.logPath === undefined || t.logDegraded) continue;
     held.push({ rt, endedAt: t.endedAt ?? 0 });
   }
   held.sort((a, b) => a.endedAt - b.endedAt); // stable: ties keep start order
