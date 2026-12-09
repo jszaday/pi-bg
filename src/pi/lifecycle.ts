@@ -72,7 +72,7 @@ function hardKill(s: Services, killGroup: (pgid: number) => void): void {
     } catch {
       // handle already dead
     }
-    if (t.pid !== undefined) killGroup(t.pid); // own-spawn: the child leads its process group
+    if (t.pid !== undefined && t.spec.adopted === undefined) killGroup(t.pid); // own-spawn: the child leads its process group; an adopted pid is not a group id (its handle re-verifies the process before signalling)
   }
 }
 

@@ -49,6 +49,15 @@ const FAILURE_CTX = {
   config_bad_json: { file: "/h/pi-bg.json", error: "Unexpected token" },
   log_cleanup_failed: { error: "EPERM" },
   process_scan_failed: { cause: "ps failed" },
+  adopt_no_output: { id: "bg2" },
+  adopt_unavailable: { id: "bg1" },
+  adopt_unknown_pid: { id: "bg1", pid: 42, reported: "43" },
+  adopt_already: { pid: 42, by: "bg2" },
+  adopt_window_closed: { id: "bg1", pid: 42, policy: "report" },
+  adopt_gone: { id: "bg1", pid: 42 },
+  adopt_reused: { id: "bg1", pid: 42 },
+  adopt_unverifiable: { id: "bg1", pid: 42 },
+  leftover_unverified: { id: "bg1", pid: 42 },
 } satisfies Record<FailureCode, Record<string, string | number>>;
 
 describe("union exhaustiveness tables", () => {

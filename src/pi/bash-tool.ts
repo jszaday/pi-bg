@@ -159,7 +159,7 @@ export function registerBashTool(
     s.clock.clearTimeout(timer);
     const extra = timedOut
       ? `The scan for processes left running by this command did not finish in time; bg_status with id ${scan.id} shows them if there are any.`
-      : leftoversText(s.registry.get(scan.id)?.leftovers);
+      : leftoversText(s.registry.get(scan.id)?.leftovers, scan.id);
     if (!extra) return result;
     const content = [...result.content];
     content.push({ type: "text", text: `\n${extra}` });

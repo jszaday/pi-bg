@@ -14,6 +14,7 @@ import type {
   TimerHandle,
   UiSink,
 } from "../contract.js";
+import type { Identity } from "../core/adopt.js";
 import type { ProcEntry } from "../core/leftovers.js";
 import { createTailBuffer } from "../core/tail.js";
 import { isTerminal } from "../core/task.js";
@@ -87,6 +88,10 @@ export interface ServicesExtras {
   procs?: (() => Promise<ProcEntry[] | null>) | null;
   /** Cheap liveness check (`kill(pid, 0)`; negative pid = group) that lets the exit scan skip the process table when nothing can have been left. Absent: always scan. */
   pidAlive?: (pid: number) => boolean;
+  /** Re-reads one process and says whether `pid` still has start time `start` (issue #46). Absent: leftovers cannot be adopted or stopped. */
+  identify?: ((pid: number, start: string) => Identity) | null;
+  /** Sends a signal to one pid; absent: `process.kill`. A seam for tests. */
+  signalPid?: (pid: number, signal: NodeJS.Signals) => void;
   /** When set and returning a string, pi-bg is inactive (Windows, bash owned by another extension): bg_* tools answer with that text (built by W8 from format `failure(...)`). `config().enabled === false` is handled by the tools themselves via failure("inactive"). */
   inactiveReason?: () => string | undefined;
 }

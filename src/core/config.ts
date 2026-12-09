@@ -16,6 +16,7 @@ export const DEFAULT_CONFIG: BgConfig = {
   maxRunningTasks: 16,
   kill: { termGraceMs: 3000 },
   lifecycle: { keepOnReload: false },
+  leftovers: "report",
 };
 
 type Rule =
@@ -46,6 +47,7 @@ const RULES: Record<string, Rule> = {
   maxRunningTasks: { kind: "num", min: 1, int: true },
   "kill.termGraceMs": { kind: "num", min: 0 },
   "lifecycle.keepOnReload": { kind: "bool" },
+  leftovers: { kind: "enum", values: ["report", "stop"] },
 };
 
 const SECTIONS = new Set(["notify", "wait", "output", "kill", "lifecycle"]);

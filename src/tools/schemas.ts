@@ -1,4 +1,4 @@
-// TypeBox parameter schemas for the seven pi-bg tools (DESIGN section 5). Wire keys are snake_case.
+// TypeBox parameter schemas for the eight pi-bg tools (DESIGN section 5). Wire keys are snake_case.
 // TypeBox comes from the Pi host (peer dependency), so this module is outside src/core.
 
 import { Type, type Static } from "typebox";
@@ -83,9 +83,14 @@ export const BgMonitorParams = Type.Object({
   stop: Type.Optional(Type.Boolean({ description: "Stop the monitor on this task instead of starting one. Default false." })),
 });
 
-export type ToolName = "bash" | "bg_status" | "bg_output" | "bg_wait" | "bg_kill" | "bg_write" | "bg_monitor";
+export const BgAdoptParams = Type.Object({
+  id: Type.String({ description: "Id of the finished task whose report listed the process, such as bg3." }),
+  pid: Type.Integer({ minimum: 1, description: "Pid of the leftover process, from that task's report." }),
+});
 
-export const TOOL_NAMES: readonly ToolName[] = ["bash", "bg_status", "bg_output", "bg_wait", "bg_kill", "bg_write", "bg_monitor"];
+export type ToolName = "bash" | "bg_status" | "bg_output" | "bg_wait" | "bg_kill" | "bg_write" | "bg_monitor" | "bg_adopt";
+
+export const TOOL_NAMES: readonly ToolName[] = ["bash", "bg_status", "bg_output", "bg_wait", "bg_kill", "bg_write", "bg_monitor", "bg_adopt"];
 
 export const SCHEMAS = {
   bash: BashParams,
@@ -95,6 +100,7 @@ export const SCHEMAS = {
   bg_kill: BgKillParams,
   bg_write: BgWriteParams,
   bg_monitor: BgMonitorParams,
+  bg_adopt: BgAdoptParams,
 } satisfies Record<ToolName, unknown>;
 
 export type BashArgs = Static<typeof BashParams>;
@@ -104,3 +110,4 @@ export type BgWaitArgs = Static<typeof BgWaitParams>;
 export type BgKillArgs = Static<typeof BgKillParams>;
 export type BgWriteArgs = Static<typeof BgWriteParams>;
 export type BgMonitorArgs = Static<typeof BgMonitorParams>;
+export type BgAdoptArgs = Static<typeof BgAdoptParams>;

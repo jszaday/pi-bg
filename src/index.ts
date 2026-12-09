@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
-  createFsLogStore, createOwnSpawnRunner, createPiOpsRunner, createProcScan, createReaper, pidAlive, piShellEnv, resolveBaseDir, resolveShell, systemClock,
+  createFsLogStore, createIdentify, createOwnSpawnRunner, createPiOpsRunner, createProcScan, createReaper, pidAlive, piShellEnv, resolveBaseDir, resolveShell, signalPid, systemClock,
 } from "./adapters/index.js";
 import type { BgConfig, LogStore, ProcessRunner, TaskId } from "./contract.js";
 import { DEFAULT_CONFIG } from "./core/config.js";
@@ -17,6 +17,7 @@ import { registerBashTool } from "./pi/bash-tool.js";
 import { commandTail, registerBgTools } from "./pi/bg-tools.js";
 import { registerBgCommand } from "./pi/command.js";
 import { registerFlags, setSessionOverride } from "./pi/config-load.js";
+import { installAdoptionHooks } from "./pi/adopt.js";
 import { installInputHandler } from "./pi/input-handler.js";
 import { installMoveKey } from "./pi/input.js";
 import { createShellsPanel } from "./pi/shells-panel.js";
@@ -160,6 +161,8 @@ export default function piBg(pi: ExtensionAPI): void {
     procs: createProcScan(),
     // Where the scan reports session ids (Linux) the exit scan always runs: a same-session job in another group is found only by it.
     ...(process.platform !== "linux" && { pidAlive }),
+    identify: createIdentify(),
+    signalPid,
   };
 
   registerFlags(pi);
@@ -177,6 +180,7 @@ export default function piBg(pi: ExtensionAPI): void {
   registerMonitorRenderer(pi);
   installInputHandler(pi, s);
   installNotifyHandlers(pi, notify);
+  installAdoptionHooks(pi, s);
   const lifecycle = installLifecycle(pi, s, {
     reseed,
     adopted: kept?.release,

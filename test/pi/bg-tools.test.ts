@@ -17,9 +17,9 @@ const call = (h: Harness, name: string, params: unknown, opts: Parameters<Harnes
   h.pi.callTool(name, params, opts);
 
 describe("registration and validation", () => {
-  it("registers the six tools with snake_case schemas", async () => {
+  it("registers the seven tools with snake_case schemas", async () => {
     const h = setup();
-    expect([...h.pi.tools.keys()].sort()).toEqual(["bg_kill", "bg_monitor", "bg_output", "bg_status", "bg_wait", "bg_write"]);
+    expect([...h.pi.tools.keys()].sort()).toEqual(["bg_adopt", "bg_kill", "bg_monitor", "bg_output", "bg_status", "bg_wait", "bg_write"]);
     await expect(call(h, "bg_output", {})).rejects.toThrow(/schema/); // id required
     await expect(call(h, "bg_status", { tailLines: 3, tail_lines: "x" })).rejects.toThrow(/schema/);
     await expect(call(h, "bg_wait", { timeout_s: 5000 })).rejects.toThrow(/schema/);

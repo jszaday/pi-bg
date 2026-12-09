@@ -16,6 +16,7 @@ export interface TaskSpec {
   notify: NotifyLevel;
   startInBackground: boolean;     // newTask() then yields state "background", handoffReason "requested"
   stdin?: boolean;                // true: the program gets a writable stdin (bg_write); absent or false: stdin is closed (reads see EOF)
+  adopted?: Adopted;              // set when the task wraps a leftover process of an earlier task (issue #46) instead of a command pi-bg started
   toolCallId?: string;
 }
 
@@ -31,6 +32,15 @@ export interface Leftover {
   pgid: number;
   kind: "group" | "escaped";
   command: string;                // args, cut at 200 chars
+}
+
+/**
+ * Marks a task created by bg_adopt (issue #46). pi-bg is not the process's parent, so the exit code is unknown and exit is detected by watching pid and start time.
+ * `output` "log": the process was in the original task's process group and the task reads that task's log (`from`); "unavailable": it left the group, pi-bg has no stream to read.
+ */
+export interface Adopted {
+  from: TaskId;
+  output: "log" | "unavailable";
 }
 
 export interface Task {
@@ -72,7 +82,7 @@ export interface TaskSummary {
   id: TaskId; label?: string; command: string /* cut at 200 chars */; state: TaskState;
   startedAt: string /* ISO */; runtimeS: number; exitCode?: number | null; signal?: string | null;
   pid?: number; totalBytes: number; notify: NotifyLevel; notified: boolean; logPath?: string;
-  logDegraded: boolean; lastLines?: string[]; leftovers?: Leftover[];
+  logDegraded: boolean; lastLines?: string[]; leftovers?: Leftover[]; adopted?: Adopted;
 }
 
 export interface Clock {
@@ -154,6 +164,8 @@ export interface BgConfig {
   maxRunningTasks: number;
   kill: { termGraceMs: number };
   lifecycle: { keepOnReload: boolean };
+  /** What happens to a leftover process nobody adopted when its adoption window closes (issue #46): `report` leaves it running (default), `stop` sends TERM, waits kill.termGraceMs, then KILL. */
+  leftovers: "report" | "stop";
 }
 
 // ---- monitor (src/core/monitor-policy.ts) ----

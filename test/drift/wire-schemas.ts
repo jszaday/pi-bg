@@ -3,7 +3,7 @@
 // Wire* interfaces in src/pi/results.ts, and the round-trip tests tie them to the real producers.
 import { Type, type Static, type TSchema } from "typebox";
 import { Value } from "typebox/value";
-import type { WireHandoff, WireKill, WireMonitor, WireOutput, WireStatus, WireWait, WireWrite } from "../../src/pi/results.js";
+import type { WireAdopt, WireHandoff, WireKill, WireMonitor, WireOutput, WireStatus, WireWait, WireWrite } from "../../src/pi/results.js";
 import type { ToolName } from "../../src/tools/schemas.js";
 
 const strict = { additionalProperties: false } as const;
@@ -34,6 +34,7 @@ export const WireTaskSummarySchema = Type.Object(
     log_path: Type.Optional(Type.String()),
     log_degraded: Type.Boolean(),
     last_lines: Type.Optional(Type.Array(Type.String())),
+    adopted: Type.Optional(Type.Object({ from: Type.String(), output: Type.Union([Type.Literal("log"), Type.Literal("unavailable")]) }, strict)),
     leftovers: Type.Optional(
       Type.Array(
         Type.Object(
@@ -111,6 +112,18 @@ export const WireHandoffSchema = Type.Object(
   strict,
 );
 
+export const WireAdoptSchema = Type.Object(
+  {
+    task_id: Type.String(),
+    from: Type.String(),
+    pid: Type.Number(),
+    state: Type.Literal("background"),
+    output: Type.Union([Type.Literal("log"), Type.Literal("unavailable")]),
+    log_path: Type.Optional(Type.String()),
+  },
+  strict,
+);
+
 /** One result schema per tool name; adding a tool to ToolName fails typecheck here until it has one. */
 export const RESPONSE_SCHEMAS = {
   bash: WireHandoffSchema,
@@ -120,6 +133,7 @@ export const RESPONSE_SCHEMAS = {
   bg_kill: WireKillSchema,
   bg_write: WireWriteSchema,
   bg_monitor: WireMonitorSchema,
+  bg_adopt: WireAdoptSchema,
 } satisfies Record<ToolName, TSchema>;
 
 // Mutual assignability of schema type and wire interface: fails to compile when either side drifts.
@@ -132,6 +146,7 @@ export const SAME_AS_WIRE = {
   bg_write: true as Same<Static<typeof WireWriteSchema>, WireWrite>,
   bg_monitor: true as Same<Static<typeof WireMonitorSchema>, WireMonitor>,
   bash: true as Same<Static<typeof WireHandoffSchema>, WireHandoff>,
+  bg_adopt: true as Same<Static<typeof WireAdoptSchema>, WireAdopt>,
 } satisfies Record<ToolName, true>;
 
 /** Validates a tool result: content text is non-empty, details and structuredContent are identical and match the schema. */
