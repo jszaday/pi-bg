@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MAX_WRITE_BYTES, commandTail, registerBgTools } from "../../src/pi/bg-tools.js";
 import { MONITOR_BATCH_MS } from "../../src/core/monitor-policy.js";
 import { evictFinished } from "../../src/pi/runtime.js";
@@ -241,18 +241,31 @@ describe("bg_wait", () => {
     expect(h.markSaw.mock.calls.map((c) => c[0])).toEqual(["bg1"]);
     expect(h.sink.sent).toHaveLength(0);
   });
-  it("gives no tail for a task whose notification was already sent, and says where its output is (#52)", async () => {
-    const h = setup();
-    h.start("a", [{ at: 0, chunk: "l1\n" }, { at: 10, exit: exit0 }]);
-    await h.flush();
-    h.clock.advance(10);
-    await h.flush();
-    h.clock.advance(h.config.notify.batchMs);
-    expect(h.sink.sent).toHaveLength(1); // the notification went out before the wait
-    const r = await call(h, "bg_wait", { ids: ["bg1"] });
-    expect(sc(r).reason).toBe("finished");
-    expect(sc(r).tasks[0].last_lines).toBeUndefined();
-    expect(text(r)).toContain("bg1: exited with code 0, runtime 0s (output in its notification)");
+  describe("a task whose notification was already sent (#52)", () => {
+    async function notified(chunk: string) {
+      const h = setup();
+      h.start("a", [{ at: 0, chunk }, { at: 10, exit: exit0 }]);
+      await h.flush();
+      h.clock.advance(10);
+      await h.flush();
+      h.clock.advance(h.config.notify.batchMs);
+      expect(h.sink.sent).toHaveLength(1); // the notification went out before the wait
+      return h;
+    }
+    it("gives no tail when the notification carried the same one, and says where it is", async () => {
+      const h = await notified("l1\n");
+      vi.spyOn(h.s.notify, "shownTail").mockReturnValue(["l1"]);
+      const r = await call(h, "bg_wait", { ids: ["bg1"] });
+      expect(sc(r).tasks[0].last_lines).toBeUndefined();
+      expect(text(r)).toContain("bg1: exited with code 0, runtime 0s (output in its notification)");
+    });
+    it("keeps the tail when the notification's differs (a final line without a newline, later lines, an unreadable tail)", async () => {
+      const h = await notified("l1\nresult");
+      vi.spyOn(h.s.notify, "shownTail").mockReturnValue(["l1"]); // a notification tail leaves out the unterminated last line
+      const r = await call(h, "bg_wait", { ids: ["bg1"] });
+      expect(sc(r).tasks[0].last_lines).toEqual(["l1", "result"]);
+      expect(text(r)).not.toContain("in its notification");
+    });
   });
   it("honors mode all and explicit ids", async () => {
     const h = setup();

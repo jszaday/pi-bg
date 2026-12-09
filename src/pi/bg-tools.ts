@@ -250,12 +250,14 @@ async function wait(s: Services, p: BgWaitArgs, signal: AbortSignal | undefined,
   const seconds = Math.min(p.timeout_s ?? cfg.defaultTimeoutSeconds, cfg.maxTimeoutSeconds);
   const r = await s.waits.wait({ ids: p.ids, mode: p.mode ?? "any", timeoutMs: seconds * 1000 }, signal);
   sawTerminal(s, r.tasks);
-  // A task whose notification was already sent gets no tail: that message carries it (#52).
+  // A task whose sent notification carried exactly this tail gets none here: that message has it (#52). Any difference (a final line
+  // without a newline, lines that arrived later, a tail the notification could not read) keeps the tail.
   const summaries = await Promise.all(
-    r.tasks.map((t) => {
-      const cur = s.registry.get(t.id) ?? t;
-      const notified = cur.notifyStatus === "sent" || cur.notifyStatus === "acked";
-      return summarize(s, cur, isTerminal(t) && !notified ? WAIT_TAIL : undefined);
+    r.tasks.map(async (t) => {
+      const sum = await summarize(s, s.registry.get(t.id) ?? t, isTerminal(t) ? WAIT_TAIL : undefined);
+      const shown = sum.notified ? s.notify.shownTail(t.id) : undefined;
+      const same = shown !== undefined && sum.lastLines !== undefined && sum.lastLines.length > 0 && sum.lastLines.length === shown.length && sum.lastLines.every((l, i) => l === shown[i]);
+      return same ? { ...sum, lastLines: undefined } : sum;
     }),
   );
   return toWaitResult(r, summaries);
