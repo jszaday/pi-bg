@@ -133,7 +133,7 @@ export function leftoversText(list: Leftover[] | undefined, id?: TaskId): string
     (l) =>
       `  pid ${l.pid} (${l.kind === "group" ? "in the task's process group; killed at session end" : "left the process group; survives bg_kill and shutdown"}): ${truncate(l.command, 80)}`,
   );
-  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn (a job in the group has no output after the task exited: it is likely killed by SIGPIPE if it prints; prefer adopting jobs that log to a file); otherwise `;
+  const adopt = id === undefined ? "" : `bg_adopt with id ${id} and the pid makes one a background task (status, bg_kill, cleanup at shutdown) until the end of your next turn (for a job in the group, bg_output on the adopted task reads the original task's log, which keeps receiving what the job prints while it holds that task's stdout or stderr); otherwise `;
   return `${list.length} process(es) outlived the task:\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
 }
 
@@ -143,15 +143,15 @@ export function leftoversStoppedText(id: TaskId, done: { pid: number; outcome: "
   return `Stopped ${done.length} process(es) left by ${id} that nobody adopted (leftovers is stop): ${list}.`;
 }
 
-/** Why an adopted `&` job has no live output (own-spawn destroys a finished task's pipes). One text for the tool description, results and status. */
+/** Where an adopted `&` job's later output goes (own-spawn keeps a finished task's pipes while its group lives, #47). One text for the tool description, results and status. */
 export const ADOPT_LOG_CAVEAT =
-  "Output the process writes after the original task exited is not captured, and a job that writes to stdout or stderr after that point is likely killed by SIGPIPE; adopt servers that log to a file, or restart them with run_in_background.";
+  "What the job prints afterwards keeps being appended to that log (within the log size limit) while it holds the original task's stdout or stderr; a job that redirects its output elsewhere or closes it writes there instead.";
 
 /** Result of a successful bg_adopt. */
 export function adoptText(r: { id: TaskId; from: TaskId; pid: number; output: "log" | "unavailable"; logPath?: string }): string {
   const out =
     r.output === "log"
-      ? `Output: bg_output on ${r.id} reads ${r.from}'s log${r.logPath ? ` (${r.logPath})` : ""}, which holds only what was written up to the moment ${r.from} exited. ${ADOPT_LOG_CAVEAT}`
+      ? `Output: bg_output on ${r.id} reads ${r.from}'s log${r.logPath ? ` (${r.logPath})` : ""}, which holds what ${r.from} printed so far. ${ADOPT_LOG_CAVEAT}`
       : "Output: unavailable, because the process left the task's process group and pi-bg has no stream to read.";
   return `Adopted pid ${r.pid} of ${r.from} as ${r.id}. It runs in the background: check it with bg_status, stop it with bg_kill (SIGTERM, then SIGKILL after the grace period); pi-bg also stops it at session end. Its exit is detected by watching the pid, so the exit code will be unknown.\n${out}`;
 }
@@ -160,7 +160,7 @@ export function adoptText(r: { id: TaskId; from: TaskId; pid: number; output: "l
 function adoptedNote(t: TaskSummary): string {
   const a = t.adopted!;
   return a.output === "log"
-    ? `Adopted from ${a.from}; bg_output reads ${a.from}'s log, which ends at that task's exit. ${ADOPT_LOG_CAVEAT} Exit code unknown (pi-bg is not the parent).`
+    ? `Adopted from ${a.from}; bg_output reads ${a.from}'s log. ${ADOPT_LOG_CAVEAT} Exit code unknown (pi-bg is not the parent).`
     : `Adopted from ${a.from}; output unavailable (it left the process group, so pi-bg has no stream to read). Exit code unknown (pi-bg is not the parent).`;
 }
 
