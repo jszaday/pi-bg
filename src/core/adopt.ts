@@ -145,7 +145,7 @@ export interface StopDeps {
 
 /**
  * The `stop` policy for one leftover: TERM, wait `graceMs`, KILL; before each signal the process is re-read and must still match (pid and start time), so a
- * reused pid is never hit. `stopped`: gone after TERM; `killed`: needed KILL; `unverified`: the table could not be read, nothing was sent.
+ * a reused pid is not hit unless it is reassigned between the read and the signal (adjacent synchronous calls; Node has no pidfd to close that gap). `stopped`: gone after TERM; `killed`: needed KILL; `unverified`: the table could not be read, nothing was sent.
  */
 export async function stopLeftover(d: StopDeps, l: Leftover): Promise<StopOutcome> {
   const first = d.identify(l.pid, l.start);

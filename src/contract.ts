@@ -22,7 +22,7 @@ export interface TaskSpec {
 
 /**
  * A process that outlived its task (issue #40). Identified by `pid` plus `start` (the process start time as the platform reports it,
- * an opaque string): a later step that acts on it must re-check both, so a reused pid is never hit.
+ * an opaque string): a later step that acts on it must re-check both, so a reused pid is refused (the read and the signal stay two steps, a residual race).
  * `group`: still in the task's process group (a job started with `&`; it keeps writing to the task's log). `escaped`: left the group
  * (setsid, daemon); it survives bg_kill and shutdown.
  */

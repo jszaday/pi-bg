@@ -228,6 +228,16 @@ describe("bg_adopt refusals (cause and action in every message)", () => {
     expect((await e.adopt(7)).ok).toBe(true);
   });
 
+  it("the window closed under stop with the report never shown: the message does not claim a stop, and nothing was signalled", async () => {
+    const e = await setup([left(7)], { policy: "stop", unreported: true });
+    e.h.clock.advance(60_000);
+    const r = await e.adopt(7);
+    expectRefusal(r, /had not reached the agent/);
+    expect((r as { error: string }).error).not.toMatch(/process was stopped/);
+    expect(e.procs.signals).toEqual([]);
+    expect(e.procs.alive(7)).toBe(true);
+  });
+
   it("the window closed under stop: the message says the process was stopped", async () => {
     const e = await setup([left(7)], { policy: "stop" });
     await e.h.pi.emit("turn_start", {});
