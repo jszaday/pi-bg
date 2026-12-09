@@ -1,5 +1,6 @@
 // Issue #46: bg_adopt, the adoption window and the leftovers policy, over the fakes (fake clock, fake process table).
 import { describe, expect, it } from "vitest";
+import { leftoversText } from "../../src/core/format.js";
 import type { Leftover, Task } from "../../src/contract.js";
 import { installAdoptionHooks, openLeftoverWindow, reportDelivered, windowsFor } from "../../src/pi/adopt.js";
 import { registerBgTools } from "../../src/pi/bg-tools.js";
@@ -410,22 +411,27 @@ describe("identity polling cost and bg_kill on an unverifiable process", () => {
   });
 });
 
-describe("output texts are truthful about the log ending at the task's exit", () => {
-  it("adopting a group job says output after the exit is not captured and SIGPIPE is likely; no 'keeps writing' claim", async () => {
+describe("output texts are truthful about the original task's log", () => {
+  it("adopting a group job says its later output keeps being appended to the log, with no SIGPIPE or 'not captured' claim", async () => {
     const e = await setup([left(7)]);
     const r = (await e.adopt(7)) as { text: string };
-    expect(r.text).toMatch(/not captured/);
-    expect(r.text).toMatch(/SIGPIPE/);
-    expect(r.text).toMatch(/log to a file|run_in_background/);
-    expect(r.text).not.toMatch(/keeps writing/);
+    expect(r.text).toMatch(/keeps being appended/);
+    expect(r.text).toMatch(/holds the original task's stdout or stderr/);
+    expect(r.text).not.toMatch(/SIGPIPE|not captured|ends at/);
     const st = await e.h.pi.callTool("bg_status", { id: "bg2" });
-    expect((st.content[0] as { text: string }).text).toMatch(/ends at that task's exit/);
+    const text = (st.content[0] as { text: string }).text;
+    expect(text).toMatch(/keeps being appended/);
+    expect(text).not.toMatch(/SIGPIPE|not captured|ends at/);
   });
-  it("the tool description carries the caveat", async () => {
+  it("the leftover report no longer says a printing job is killed", async () => {
+    expect(leftoversText([left(7)], "bg1")).not.toMatch(/SIGPIPE|no output/);
+    expect(leftoversText([left(7)], "bg1")).toMatch(/keeps receiving/);
+  });
+  it("the tool description carries the log behavior", async () => {
     const e = await setup([left(7)]);
     const d = (e.h.pi.tools.get("bg_adopt") as { description: string }).description;
-    expect(d).toMatch(/not captured/);
-    expect(d).toMatch(/SIGPIPE/);
+    expect(d).toMatch(/keeps being appended/);
+    expect(d).not.toMatch(/SIGPIPE|not captured/);
     expect(d).toMatch(/only that pid, not its children/);
   });
 });
@@ -544,5 +550,21 @@ describe("review findings (Greptile round 2)", () => {
     h.start("printf partial", [{ at: 0, chunk: "a\npartial" }]);
     await h.flush();
     expect(((await h.pi.callTool("bg_output", { id: "bg3" })).structuredContent as { output: string }).output).toBe("a");
+  });
+
+  it("while the original task still drains (the job keeps writing to its log), the adopted task's read withholds a half-written last line", async () => {
+    const h = makeHarness();
+    const procs = new FakeProcTable().add(7, "s7");
+    h.s.identify = procs.identify;
+    h.s.signalPid = procs.signalPid;
+    registerBgTools(h.pi.asExtensionAPI(), h.s);
+    h.start("printf ready &", [{ at: 0, chunk: "line1\nrea", exit: exit0 }]);
+    await h.flush();
+    openLeftoverWindow(h.s, h.s.registry.dispatch("bg1", { type: "leftovers", leftovers: [left(7)] }));
+    await h.pi.callTool("bg_adopt", { id: "bg1", pid: 7 });
+    h.s.runtime.get("bg1")!.draining = true;
+    expect(((await h.pi.callTool("bg_output", { id: "bg2" })).structuredContent as { output: string }).output).toBe("line1");
+    delete h.s.runtime.get("bg1")!.draining; // the drain ended: the log is complete
+    expect(((await h.pi.callTool("bg_output", { id: "bg2" })).structuredContent as { output: string }).output).toBe("line1\nrea");
   });
 });
