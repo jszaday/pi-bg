@@ -364,7 +364,7 @@ describe("leftover report text", () => {
   it("names bg_adopt with the task id", async () => {
     const e = await setup([left(7)]);
     const st = await e.h.pi.callTool("bg_status", { id: "bg1" });
-    expect((st.content[0] as { text: string }).text).toContain("bg_adopt with id bg1");
+    expect((st.content[0] as { text: string }).text).toContain("bg_adopt (id bg1 and the pid)");
   });
 });
 
@@ -425,7 +425,7 @@ describe("output texts are truthful about the original task's log", () => {
   });
   it("the leftover report no longer says a printing job is killed", async () => {
     expect(leftoversText([left(7)], "bg1")).not.toMatch(/SIGPIPE|no output/);
-    expect(leftoversText([left(7)], "bg1")).toMatch(/keeps receiving/);
+    // Where a job's later output goes is in the bg_adopt description (next test), not repeated in every report (#52).
   });
   it("the tool description carries the log behavior", async () => {
     const e = await setup([left(7)]);

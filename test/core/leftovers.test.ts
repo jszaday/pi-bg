@@ -89,8 +89,10 @@ describe("report text", () => {
   const l = [{ pid: 7, start: "s", pgid: 1, kind: "group" as const, command: "sleep 9" }, { pid: 8, start: "s", pgid: 8, kind: "escaped" as const, command: "srv" }];
   it("names both kinds and the action; empty gives nothing", () => {
     const t = leftoversText(l);
-    expect(t).toContain("pid 7 (in the task's process group");
-    expect(t).toContain("pid 8 (left the process group; survives bg_kill and shutdown)");
+    expect(t).toContain("(group: still in the task's process group, killed at session end; escaped: left the process group, survives bg_kill and shutdown)");
+    expect(t).toContain("pid 7 (group): sleep 9");
+    expect(t).toContain("pid 8 (escaped): srv");
+    expect(leftoversText([l[0]])).not.toContain("escaped:"); // the legend names only the kinds present (#52)
     expect(t).toContain("Action:");
     expect(leftoversText(undefined)).toBe("");
     expect(leftoversText([])).toBe("");
