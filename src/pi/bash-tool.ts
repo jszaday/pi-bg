@@ -120,7 +120,11 @@ export function registerBashTool(
     const task = s.registry.get(taskId);
     if (!task) throw new Error(failure("handoff_missing", { id: taskId }));
     const tail = s.runtime.get(taskId)?.tail.lines(HANDOFF_TAIL_LINES) ?? [];
-    return toBashHandoffResult(task, tail, task.handoffReason ?? reason);
+    // Only the session's first handoff carries the follow-up reminder (#52). "First" is by creation order, so in a parallel ctrl+b move the oldest task
+    // keeps it; a task created earlier but handed off later repeats it, which costs a line and never leaves the agent without it.
+    const all = s.registry.list();
+    const first = !all.slice(0, all.findIndex((t) => t.id === taskId)).some((t) => t.handoffReason !== undefined);
+    return toBashHandoffResult(task, tail, task.handoffReason ?? reason, undefined, first);
   }
 
   /** Pi's `shellCommandPrefix` setting, read per call (it can change at runtime); undefined when unset or unreadable. */

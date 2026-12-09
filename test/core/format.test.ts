@@ -134,11 +134,32 @@ describe("handoffText (golden)", () => {
 
   it("uses the requested and user reasons and the notify off wording", () => {
     const requested = handoffText(task({ handoffReason: "requested", handoffAt: 1000 }), [], "requested");
-    expect(requested).toContain("You asked for background execution, so bg4 is running in the background.");
-    expect(requested).toContain("No output yet.");
+    expect(requested).toBe(
+      [
+        "bg4 is running in the background. You will be notified when it ends (notify=done).",
+        "Log: /tmp/pi-bg-1000/s1/bg4.log.",
+        "Use bg_wait, bg_output or bg_kill with id bg4. Note: changes the command makes to its working directory do not carry over.",
+      ].join("\n"),
+    );
     const user = handoffText(task({ spec: { ...task().spec, notify: "off" } }), [], "user");
     expect(user).toContain("The user moved it to the background with ctrl+b");
     expect(user).toContain("Notifications are off for it; check with bg_status or bg_wait.");
+  });
+});
+
+describe("handoffText after the session's first handoff (#52)", () => {
+  it("a requested handoff is one line plus the log, with no reminder", () => {
+    expect(handoffText(task({ handoffReason: "requested" }), [], "requested", false)).toBe("bg4 started in the background (notify=done).\nLog: /tmp/pi-bg-1000/s1/bg4.log.");
+  });
+  it("keeps output that is already there", () => {
+    expect(handoffText(task({ handoffReason: "requested", logPath: undefined }), ["up"], "requested", false)).toBe("bg4 started in the background (notify=done).\nLast 1 lines:\nup");
+  });
+  it("a bg_timeout or ctrl+b handoff still says it was not killed and how it reports, but drops the reminder", () => {
+    for (const reason of ["bg_timeout", "user"] as const) {
+      const t = handoffText(task(), [], reason, false);
+      expect(t).toContain("It was not killed. You will be notified when it ends (notify=done).");
+      expect(t).not.toContain("Use bg_wait");
+    }
   });
 });
 
@@ -203,6 +224,11 @@ describe("outputText (golden)", () => {
     );
   });
 
+  it("names the log only when the output was cut (#52)", () => {
+    const text = outputText({ id: "bg5", state: "exited", output: "a", returnedBytes: 1, totalBytes: 1, nextCursor: 1, truncated: false, stream: "combined", logPath: "/l/bg5.log" });
+    expect(text).not.toContain("Log:");
+  });
+
   it("says when a range is empty", () => {
     const text = outputText({ id: "bg5", state: "background", output: "", returnedBytes: 0, totalBytes: 0, nextCursor: 0, truncated: false, stream: "stdout" });
     expect(text).toBe("bg5 background. Stream stdout: returned 0 of 0 bytes, next cursor 0.\n(no output in this range)");
@@ -215,9 +241,12 @@ describe("waitText (golden)", () => {
   it("has one head per reason", () => {
     expect(waitText({ reason: "finished", waitedS: 4, tasks: [finished] })).toBe(
       [
-        "The wait finished after 4s: a task you were waiting for has ended.",
+        "Wait finished after 4s.",
         "- bg7 (job 7): exited with code 0, runtime 12s\n    done",
       ].join("\n"),
+    );
+    expect(waitText({ reason: "finished", waitedS: 4, tasks: [{ ...finished, lastLines: undefined, notified: true }] })).toBe(
+      "Wait finished after 4s.\n- bg7 (job 7): exited with code 0, runtime 12s (output in its notification)",
     );
     expect(waitText({ reason: "timeout", waitedS: 120, tasks: [] })).toBe(
       "The wait timed out after 120s with tasks still running. Action: call bg_wait again, or use bg_status to check progress.",
@@ -265,8 +294,8 @@ describe("notificationText (golden)", () => {
     expect(text).toBe(
       [
         "Background task notification:",
-        "bg1 (job 1) exited with code 0 after 5s.\n    ok\nUse bg_output with id bg1 for more.",
-        "bg2 (job 2) timed out (hard timeout) after 10m 00s.\n    (no output)\nLog: /l/bg2.log. Use bg_output with id bg2 for more.",
+        "bg1 (job 1) exited with code 0 after 5s.\n    ok",
+        "bg2 (job 2) timed out (hard timeout) after 10m 00s.\n    (no output)\nLog: /l/bg2.log.",
       ].join("\n"),
     );
   });

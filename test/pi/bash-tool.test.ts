@@ -6,8 +6,8 @@ import { w6bCtx, w6bEnv, w6bFlush, type W6bEnv } from "./w6b-helpers.js";
 
 // W6a owns the real result mapper; a stub keeps these tests independent of its body.
 vi.mock("../../src/pi/results.js", () => ({
-  toBashHandoffResult: (task: { id: string }, tail: string[], reason: string) => ({
-    content: [{ type: "text", text: `handoff ${task.id} ${reason}` }],
+  toBashHandoffResult: (task: { id: string }, tail: string[], reason: string, _native?: unknown, first?: boolean) => ({
+    content: [{ type: "text", text: `handoff ${task.id} ${reason}${first === false ? " later" : ""}` }],
     details: { pi_bg: { task_id: task.id, reason }, tail },
   }),
 }));
@@ -111,6 +111,12 @@ describe("bash tool: handoff", () => {
     expect(env.runner.started).toHaveLength(1);
   });
 
+  it("only the session's first handoff is the long form (#52)", async () => {
+    const { call } = setup();
+    expect(text((await call({ command: "a", run_in_background: true }, { id: "c1" })) as never)).toBe("handoff bg1 requested");
+    expect(text((await call({ command: "b", run_in_background: true }, { id: "c2" })) as never)).toBe("handoff bg2 requested later");
+  });
+
   it("stdin true reaches the runner and the task spec; absent leaves stdin closed", async () => {
     const { env, call } = setup();
     await call({ command: "repl", run_in_background: true, stdin: true }, { id: "c1" });
@@ -133,7 +139,7 @@ describe("bash tool: handoff", () => {
     expect(text((await p1) as never)).toBe("(no output)");
     expect(ctl.handoffAllMovable("user")).toEqual(["bg2", "bg3"]);
     expect(text((await p2) as never)).toBe("handoff bg2 user");
-    expect(text((await p3) as never)).toBe("handoff bg3 user");
+    expect(text((await p3) as never)).toBe("handoff bg3 user later");
     expect(ctl.handoffAllMovable("user")).toEqual([]);
     expect(ctl.handoff("bg1", "user")).toBe(false);
     expect(ctl.handoff("bg99", "user")).toBe(false);

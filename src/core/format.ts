@@ -168,26 +168,32 @@ function notifyText(level: NotifyLevel): string {
   return level;
 }
 
-export function handoffText(t: Task, tail: string[], reason: HandoffReason): string {
+/**
+ * Result text of a handed-off bash command. `first` is true for the session's first handoff: only that one carries the follow-up reminder (tool names,
+ * working directory), and a requested handoff after it is one line plus any output (#52). A bg_timeout or ctrl+b handoff always says the process was not killed.
+ */
+export function handoffText(t: Task, tail: string[], reason: HandoffReason, first = true): string {
   const seconds = Math.round(((t.handoffAt ?? t.startedAt) - t.startedAt) / 1000);
-  const lead =
-    reason === "bg_timeout"
-      ? `Still running after ${seconds}s (bg_timeout), so it was moved to the background as ${t.id}.`
-      : reason === "requested"
-        ? `You asked for background execution, so ${t.id} is running in the background.`
-        : `The user moved it to the background with ctrl+b, so ${t.id} is running in the background.`;
   const notice =
     t.spec.notify === "off"
       ? "Notifications are off for it; check with bg_status or bg_wait."
       : `You will be notified when it ends (notify=${notifyText(t.spec.notify)}).`;
+  const head =
+    reason === "bg_timeout"
+      ? `Still running after ${seconds}s (bg_timeout), so it was moved to the background as ${t.id}. It was not killed. ${notice}`
+      : reason === "user"
+        ? `The user moved it to the background with ctrl+b, so ${t.id} is running in the background. It was not killed. ${notice}`
+        : first
+          ? `${t.id} is running in the background. ${notice}`
+          : `${t.id} started in the background (notify=${notifyText(t.spec.notify)}).`;
   const shown = tail.slice(-MAX_HANDOFF_TAIL_LINES);
-  const tailBlock = shown.length > 0 ? `Last ${shown.length} lines:\n${shown.join("\n")}` : "No output yet.";
+  const tailBlock = shown.length > 0 ? `Last ${shown.length} lines:\n${shown.join("\n")}` : "";
   const log = t.logPath ? `Log: ${t.logPath}.` : "";
   return [
-    `${lead} It was not killed. ${notice}`,
+    head,
     tailBlock,
     log,
-    `Use bg_wait, bg_output or bg_kill with id ${t.id}. Note: changes the command makes to its working directory do not carry over.`,
+    first ? `Use bg_wait, bg_output or bg_kill with id ${t.id}. Note: changes the command makes to its working directory do not carry over.` : "",
   ]
     .filter((line) => line !== "")
     .join("\n");
@@ -319,7 +325,7 @@ export function outputText(r: OutputResult): string {
   const body = r.output.length > 0 ? r.output : "(no output in this range)";
   const notes: string[] = [];
   if (r.truncated) notes.push(`Output was cut at max_bytes. Call bg_output with since ${r.nextCursor} for the rest.`);
-  if (r.logPath) notes.push(`Log: ${r.logPath}.`);
+  if (r.truncated && r.logPath) notes.push(`Log: ${r.logPath}.`); // only where the agent may want the file; the result's log_path always has it
   return [head, body, ...notes].join("\n");
 }
 
@@ -336,7 +342,7 @@ const WAIT_TEXT: Record<Exclude<WaitReason, "finished" | "user_message">, (waite
 export function waitText(r: { reason: WaitReason; waitedS: number; tasks: TaskSummary[] }): string {
   let head: string;
   if (r.reason === "finished") {
-    head = `The wait finished after ${r.waitedS}s: a task you were waiting for has ended.`;
+    head = `Wait finished after ${r.waitedS}s.`;
   } else if (r.reason === "user_message") {
     head = `The wait ended after ${r.waitedS}s because the user sent a message. Read the user's message first; the tasks below are still listed.`;
   } else {
@@ -344,7 +350,9 @@ export function waitText(r: { reason: WaitReason; waitedS: number; tasks: TaskSu
   }
   const lines = r.tasks.map((t) => {
     const tail = t.lastLines && t.lastLines.length > 0 ? "\n" + t.lastLines.map((l) => `    ${l}`).join("\n") : "";
-    return `- ${t.id}${t.label ? ` (${t.label})` : ""}: ${exitText(t)}, runtime ${formatRuntime(t.runtimeS)}${tail}`;
+    // A task whose notification was already sent: its output is in that message, so it is not repeated here (#52).
+    const seen = t.notified && !tail && t.state !== "background" && t.state !== "foreground" ? " (output in its notification)" : "";
+    return `- ${t.id}${t.label ? ` (${t.label})` : ""}: ${exitText(t)}, runtime ${formatRuntime(t.runtimeS)}${seen}${tail}`;
   });
   return [head, ...lines].join("\n");
 }
@@ -357,7 +365,7 @@ export function writeText(r: { id: TaskId; bytes: number; eof: boolean }): strin
 export function monitorStartText(r: { id: TaskId; grep?: string; maxNotifications: number; replaced: boolean }): string {
   const what = r.grep === undefined ? "every new output line" : `new output lines matching /${r.grep}/`;
   const replaced = r.replaced ? ` It replaced the monitor already active on ${r.id}.` : "";
-  return `Monitoring ${r.id}: ${what} will arrive as notifications (batched per second, at most ${r.maxNotifications} notifications; lines already printed are not included).${replaced} Monitor messages do not end bg_wait and are not sent again if lost; bg_output has the full output.`;
+  return `Monitoring ${r.id}: ${what} (at most ${r.maxNotifications} notifications).${replaced}`; // the caveats are in the tool description
 }
 
 /** Result text of a bg_monitor call with stop true. */
@@ -407,9 +415,9 @@ export function notificationText(b: NotificationBatch): string {
     const name = t.label ? `${t.id} (${t.label})` : t.id;
     const line = `${name} ${outcomeText(t)} after ${formatRuntime(t.runtimeS)}.`;
     const tail = item.tail.length > 0 ? item.tail.map((l) => `    ${l}`).join("\n") : "    (no output)";
-    const log = t.logPath ? `Log: ${t.logPath}. ` : "";
+    const log = t.logPath ? `\nLog: ${t.logPath}.` : "";
     const left = leftoversText(t.leftovers, t.id);
-    return `${line}\n${tail}\n${left ? `${left}\n` : ""}${log}Use bg_output with id ${t.id} for more.`;
+    return `${line}\n${tail}${left ? `\n${left}` : ""}${log}`;
   });
   return [head, ...blocks].join("\n");
 }
