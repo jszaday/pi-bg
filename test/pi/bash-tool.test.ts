@@ -276,6 +276,16 @@ describe("bash tool: failures", () => {
     expect(env.notices.filter((n) => n.level === "error")).toHaveLength(2);
   });
 
+  it("a failed background start does not use up the first handoff's reminder (#52)", async () => {
+    let fail = true;
+    const { env, call } = setup();
+    const real = env.runner.start.bind(env.runner);
+    env.runner.start = ((spec: never, sink: never) => (fail ? { startError: "bad cwd" } : real(spec, sink))) as typeof env.runner.start;
+    await expect(call({ command: "a", run_in_background: true }, { id: "c1" })).rejects.toThrow(/bad cwd/);
+    fail = false;
+    expect(text((await call({ command: "b", run_in_background: true }, { id: "c2" })) as never)).toBe("handoff bg2 requested");
+  });
+
   it("log open error: runs ring-only and flags log_degraded", async () => {
     const { env, call } = setup();
     env.logs.failNextOpen("read-only fs");

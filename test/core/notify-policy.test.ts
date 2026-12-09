@@ -94,6 +94,17 @@ describe("delivery options", () => {
   });
 });
 
+describe("shownTail (#52)", () => {
+  it("is undefined until a notification is sent, then the tail that message carried", () => {
+    const s = setup();
+    s.registry.add("bg1");
+    s.registry.dispatch("bg1", exit(0));
+    expect(s.policy.shownTail("bg1")).toBeUndefined(); // pending, not sent
+    s.clock.advance(500);
+    expect(s.policy.shownTail("bg1")).toEqual(s.sink.sent[0].batch.items[0].tail);
+  });
+});
+
 describe("batching", () => {
   it("coalesces completions inside batchMs into one message, sent at the window end", () => {
     const s = setup();

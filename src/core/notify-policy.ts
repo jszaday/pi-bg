@@ -23,6 +23,7 @@ export class NotificationPolicy {
   private timer: TimerHandle | undefined;
   private readonly handled = new Set<TaskId>(); // once-only latch for terminal transitions
   private readonly redelivered = new Set<TaskId>(); // at most one redelivery per task
+  private readonly shown = new Map<TaskId, string[]>(); // the tail each task's last sent notification carried (#52)
 
   constructor(
     private readonly deps: {
@@ -54,6 +55,11 @@ export class NotificationPolicy {
     } else if (this.timer === undefined) {
       this.timer = this.deps.clock.setTimeout(() => this.flush(), this.deps.config.batchMs);
     }
+  }
+
+  /** The tail lines the task's sent notification carried; undefined when none was sent. Lets bg_wait avoid repeating them (#52). */
+  shownTail(id: TaskId): readonly string[] | undefined {
+    return this.shown.get(id);
   }
 
   // A tool result already told the agent about this terminal task.
@@ -92,6 +98,7 @@ export class NotificationPolicy {
     }
     // Mark sent before sending: an ack (message_end) may arrive synchronously inside sink.send.
     const items = lost.map((t) => this.deps.summarize(this.deps.registry.get(t.id) ?? t));
+    for (const item of items) this.shown.set(item.task.id, item.tail);
     for (const t of lost) this.deps.registry.dispatch(t.id, { type: "notify_status", status: "sent" });
     this.deps.sink.send({ items, redelivery: true }, { deliverAs: "nextTurn", triggerTurn: false });
   }
@@ -106,6 +113,7 @@ export class NotificationPolicy {
     if (tasks.length === 0) return;
     // Mark sent before sending: an ack (message_end) may arrive synchronously inside sink.send.
     const items = tasks.map((t) => this.deps.summarize(t));
+    for (const item of items) this.shown.set(item.task.id, item.tail);
     for (const t of tasks) this.deps.registry.dispatch(t.id, { type: "notify_status", status: "sent" });
     this.deps.sink.send({ items, redelivery: false }, { deliverAs: this.deps.config.delivery, triggerTurn: this.deps.config.wake });
   }

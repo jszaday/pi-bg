@@ -123,7 +123,8 @@ export function registerBashTool(
     // Only the session's first handoff carries the follow-up reminder (#52). "First" is by creation order, so in a parallel ctrl+b move the oldest task
     // keeps it; a task created earlier but handed off later repeats it, which costs a line and never leaves the agent without it.
     const all = s.registry.list();
-    const first = !all.slice(0, all.findIndex((t) => t.id === taskId)).some((t) => t.handoffReason !== undefined);
+    // A failed start returned an error, not a handoff text, so it does not count.
+    const first = !all.slice(0, all.findIndex((t) => t.id === taskId)).some((t) => t.handoffReason !== undefined && t.state !== "spawn_failed");
     return toBashHandoffResult(task, tail, task.handoffReason ?? reason, undefined, first);
   }
 

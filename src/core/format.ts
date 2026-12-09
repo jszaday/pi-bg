@@ -351,7 +351,7 @@ export function waitText(r: { reason: WaitReason; waitedS: number; tasks: TaskSu
   const lines = r.tasks.map((t) => {
     const tail = t.lastLines && t.lastLines.length > 0 ? "\n" + t.lastLines.map((l) => `    ${l}`).join("\n") : "";
     // A task whose notification was already sent: its output is in that message, so it is not repeated here (#52).
-    const seen = t.notified && !tail && t.state !== "background" && t.state !== "foreground" ? " (output in its notification)" : "";
+    const seen = t.notified && t.lastLines === undefined && t.state !== "background" && t.state !== "foreground" ? " (output in its notification)" : "";
     return `- ${t.id}${t.label ? ` (${t.label})` : ""}: ${exitText(t)}, runtime ${formatRuntime(t.runtimeS)}${seen}${tail}`;
   });
   return [head, ...lines].join("\n");
