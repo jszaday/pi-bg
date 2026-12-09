@@ -118,11 +118,11 @@ export function createIdentify(): ProcIdentify | null {
   };
 }
 
-/** Sends a signal to one pid (not its group). A pid that is already gone is not an error. */
-export function signalPid(pid: number, signal: "SIGTERM" | "SIGKILL" | NodeJS.Signals): void {
+/** Sends a signal to one pid (not its group). A pid that is already gone (ESRCH) is not an error; anything else, such as EPERM, is thrown so no one reports a stop that did not happen. */
+export function signalPid(pid: number, signal: NodeJS.Signals): void {
   try {
     process.kill(pid, signal);
-  } catch {
-    /* exited between the identity check and the signal */
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
   }
 }

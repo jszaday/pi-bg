@@ -429,3 +429,50 @@ describe("output texts are truthful about the log ending at the task's exit", ()
     expect(d).toMatch(/only that pid, not its children/);
   });
 });
+
+describe("review findings (Greptile round 1)", () => {
+  it("a failed identity read does not end the exit watch: the exit is noticed once reads recover", async () => {
+    const e = await setup([left(7)]);
+    await e.adopt(7);
+    e.procs.unreadable = true;
+    e.h.clock.advance(2000); // several unreadable polls
+    await e.h.flush();
+    expect(e.h.s.registry.get("bg2")!.state).toBe("background");
+    e.procs.remove(7);
+    e.procs.unreadable = false;
+    e.h.clock.advance(500);
+    await e.h.flush();
+    expect(e.h.s.registry.get("bg2")!.state).toBe("exited");
+  });
+
+  it("bg_status shows the original log's tail for an adopted group job (the empty ring is not preferred)", async () => {
+    const e = await setup([left(7)]);
+    await e.adopt(7);
+    const st = await e.h.pi.callTool("bg_status", { id: "bg2" });
+    expect((st.content[0] as { text: string }).text).toContain("started");
+  });
+
+  it("stop policy: a refused signal (EPERM) is not reported as a stop, and the operator is told", async () => {
+    const e = await setup([left(7)], { policy: "stop" });
+    e.procs.signalError = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    await e.h.pi.emit("turn_start", {});
+    await e.h.pi.emit("turn_end", {});
+    await e.h.flush();
+    expect(e.h.ui.msgs.some((m) => /Stopped \d process/.test(m))).toBe(false);
+    expect(e.h.ui.msgs.some((m) => /Could not signal pid 7: EPERM/.test(m) && /Action:/.test(m))).toBe(true);
+    expect(e.procs.alive(7)).toBe(true);
+  });
+
+  it("bg_kill on an adopted task whose signal is refused says so and the task keeps running", async () => {
+    const e = await setup([left(7)]);
+    await e.adopt(7);
+    e.procs.signalError = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+    const p = e.h.pi.callTool("bg_kill", { id: "bg2" });
+    await e.h.flush();
+    e.h.clock.advance(6000);
+    const r = await p;
+    expect((r.structuredContent as { killed: string[] }).killed).toEqual([]);
+    expect(e.h.ui.msgs.some((m) => /Could not signal pid 7: EPERM/.test(m))).toBe(true);
+    expect(e.procs.alive(7)).toBe(true);
+  });
+});

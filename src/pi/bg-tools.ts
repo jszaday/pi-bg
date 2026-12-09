@@ -64,7 +64,7 @@ function liveRuntime(s: Services, id: TaskId): TaskRuntime | undefined {
 async function tailOf(s: Services, t: Task, n: number): Promise<string[]> {
   if (n <= 0) return [];
   const rt = liveRuntime(s, t.id);
-  if (rt) {
+  if (rt && t.spec.adopted?.output !== "log") { // an adopted group job has no ring of its own: its output is the original task's log (#46)
     const lines = rt.tail.lines(n);
     const partial = isTerminal(t) && !rt.draining ? rt.tail.partial() : "";
     return (partial ? [...lines, partial] : lines).slice(-n);

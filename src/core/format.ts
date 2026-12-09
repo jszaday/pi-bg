@@ -57,6 +57,7 @@ export type FailureCode =
   | "wait_none"
   | "wait_timeout"
   | "kill_args"
+  | "signal_failed"
   | "kill_unverifiable"
   | "kill_signal_unsupported"
   | "adopt_no_output"
@@ -479,6 +480,8 @@ export function failure(code: FailureCode, ctx: Record<string, string | number>)
       return `Could not read the process table to check that pid ${v(ctx, "pid")} is still the process ${v(ctx, "id")} left, so nothing was adopted. Action: make sure \`ps\` is installed and on PATH (on Linux /proc must be readable), then call bg_adopt again.`;
     case "leftover_unverified":
       return `Could not read the process table to check pid ${v(ctx, "pid")} (left by ${v(ctx, "id")}), so the leftovers setting stop did not signal it. Action: stop it manually with kill ${v(ctx, "pid")} if unwanted, and make sure \`ps\` is installed (on Linux /proc must be readable).`;
+    case "signal_failed":
+      return `Could not signal pid ${v(ctx, "pid")}: ${v(ctx, "error")}. It was not stopped. Action: the process may belong to another user; stop it manually with kill ${v(ctx, "pid")} (or as its owner), and check whether it is still running.`;
     case "kill_unverifiable":
       return `Could not read the process table to check that pid ${v(ctx, "pid")} (${v(ctx, "id")}, adopted) is still the adopted process, so no signal was sent and it keeps running. Action: make sure \`ps\` is installed and on PATH (on Linux /proc must be readable), then call bg_kill again, or stop it with kill ${v(ctx, "pid")}.`;
     case "kill_signal_unsupported":
