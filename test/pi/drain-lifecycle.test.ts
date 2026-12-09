@@ -5,6 +5,9 @@ import { commandTail, registerBgTools } from "../../src/pi/bg-tools.js";
 import { killAll } from "../../src/pi/lifecycle.js";
 import { MAX_FINISHED_RUNTIME } from "../../src/pi/runtime.js";
 import { startTask } from "../../src/pi/start-task.js";
+import { installAdoptionHooks, openLeftoverWindow, reportDelivered } from "../../src/pi/adopt.js";
+import { MONITOR_BATCH_MS } from "../../src/core/monitor-policy.js";
+import { FakeProcTable } from "../fakes/proctable.js";
 import { makeHarness } from "./w6a-services.js";
 
 const spec = (command: string): TaskSpec => ({ command, cwd: "/", hardTimeoutMs: null, bgTimeoutMs: null, notify: "done", startInBackground: true });
@@ -204,5 +207,48 @@ describe("startTask with a draining runner (#47)", () => {
     await h.flush();
     expect(tasks[0].kills).toContain("kill");
     expect(closes).toEqual(["bg1"]);
+  });
+});
+
+describe("an adopted group job's output after the exit (#46, #47)", () => {
+  /** bg1 exits leaving job pid 7 in its group; the job is adopted as bg2 and keeps writing to bg1's pipes. */
+  async function adopted() {
+    const x = setup();
+    const procs = new FakeProcTable();
+    procs.add(7, "s7");
+    x.h.s.identify = procs.identify;
+    x.h.s.signalPid = procs.signalPid;
+    installAdoptionHooks(x.h.pi.asExtensionAPI(), x.h.s);
+    const r = startTask(x.h.s, spec("srv &"));
+    if (!r.ok) throw new Error(r.message);
+    x.tasks[0].exit();
+    await x.h.flush();
+    const done = x.h.s.registry.dispatch("bg1", { type: "leftovers", leftovers: [{ pid: 7, start: "s7", pgid: 20_001, kind: "group", command: "srv" }] });
+    openLeftoverWindow(x.h.s, done);
+    reportDelivered(x.h.s, "bg1");
+    await x.h.pi.callTool("bg_adopt", { id: "bg1", pid: 7 });
+    return { ...x, procs };
+  }
+  const monitored = (h: ReturnType<typeof makeHarness>) => h.monitorSink.sent.map((m) => [m.batch.id, m.batch.lines]);
+
+  it("wakes a bg_monitor started on the adopted task", async () => {
+    const { h, tasks } = await adopted();
+    await h.pi.callTool("bg_monitor", { id: "bg2", grep: "ready" });
+    tasks[0].sink(enc("noise\nready\n"), "stdout");
+    h.clock.advance(MONITOR_BATCH_MS);
+    expect(monitored(h)).toEqual([["bg2", ["ready"]]]);
+  });
+
+  it("stops relaying once the adopted task has ended", async () => {
+    const { h, tasks, procs } = await adopted();
+    await h.pi.callTool("bg_monitor", { id: "bg2" });
+    procs.remove(7);
+    h.clock.advance(1000); // the adopted handle's poll notices the exit
+    await h.flush();
+    expect(h.s.registry.get("bg2")?.state).toBe("exited");
+    const before = h.monitorSink.sent.length;
+    tasks[0].sink(enc("after\n"), "stdout");
+    h.clock.advance(MONITOR_BATCH_MS);
+    expect(h.monitorSink.sent.slice(before).filter((m) => m.batch.id === "bg2")).toEqual([]);
   });
 });

@@ -238,10 +238,14 @@ export function adoptLeftover(s: Services, id: TaskId, pid: number): AdoptResult
   const rt: TaskRuntime = { tail: createTailBuffer(s.config().output.ringBytes), timers: [], handle };
   rt.onOutput = (chunk) => s.monitors.onOutput(task.id, chunk);
   s.runtime.set(task.id, rt);
+  // A group job still writes to the original task's pipes: relay that output so bg_monitor on the adopted task sees it.
+  const origRt = output === "log" ? s.runtime.get(id) : undefined;
+  if (origRt) (origRt.relay ??= new Set()).add(rt);
   s.registry.dispatch(task.id, { type: "pid", pid });
   if (output === "log") s.registry.dispatch(task.id, { type: "log_path", path: orig.logPath! });
   w.commit(id, pid, task.id);
   void handle.exited.then((info) => {
+    origRt?.relay?.delete(rt);
     try {
       s.registry.dispatch(task.id, { type: "exit", code: info.code, signal: info.signal, at: s.clock.now() });
     } catch (e) {
