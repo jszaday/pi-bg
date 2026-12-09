@@ -71,3 +71,27 @@ describe.skipIf(scan === null)("leftover processes of an exited task (#40)", () 
     expect(b.start).toBe(a.start);
   });
 });
+
+describe.skipIf(process.platform !== "linux")("same-session job in another group (#40 review)", () => {
+  it("is reported as escaped by the session rule even though the group is empty and nothing was sampled", async () => {
+    const e = w6bEnv({ runner });
+    const d = tmp();
+    // `set -m` gives the job its own group; the shell exits at once, so no sample ever ran and the task's group is empty.
+    const r = startTask({ ...e.s, procs: scan }, spec(`set -m; sleep 302 > /dev/null 2>&1 & echo $! > ${d}/j; disown`, d));
+    if (!r.ok) throw new Error(r.message);
+    const j = await readPid(`${d}/j`);
+    pids.push(j);
+    expect(await waitFor(() => (e.s.registry.get(r.task.id)?.leftovers?.length ?? 0) > 0, 5000)).toBe(true);
+    expect(e.s.registry.get(r.task.id)!.leftovers).toMatchObject([{ pid: j, kind: "escaped" }]);
+  }, 15_000);
+
+  it("negative control: with the cheap liveness precheck enabled the same job is skipped, which is why Linux does not wire it", async () => {
+    const e = w6bEnv({ runner });
+    const d = tmp();
+    const r = startTask({ ...e.s, procs: scan, pidAlive }, spec(`set -m; sleep 303 > /dev/null 2>&1 & echo $! > ${d}/j; disown`, d));
+    if (!r.ok) throw new Error(r.message);
+    pids.push(await readPid(`${d}/j`));
+    await r.leftoversDone;
+    expect(e.s.registry.get(r.task.id)!.leftovers).toBeUndefined();
+  }, 15_000);
+});

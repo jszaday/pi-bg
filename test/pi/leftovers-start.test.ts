@@ -167,3 +167,34 @@ describe("a hung scan cannot wedge the sampler or the exit scan", () => {
     expect(e.s.registry.get(r.task.id)!.state).toBe("exited");
   });
 });
+
+describe("review fixes", () => {
+  it("the warning names the cause: a thrown error, a timeout, no table", async () => {
+    for (const [procs, cause, advance] of [
+      [(() => Promise.reject(new Error("ps failed: ENOENT"))) as Procs, "ps failed: ENOENT", 0],
+      [(() => new Promise(() => {})) as Procs, "longer than 2.5 s", 2500],
+      [(async () => null) as Procs, "returned no table", 0],
+    ] as const) {
+      const { e, start } = setup(procs);
+      e.runner.script([{ at: 100, exit: exit0 }]);
+      start();
+      e.clock.advance(2000);
+      await w6bFlush();
+      e.clock.advance(advance);
+      await w6bFlush();
+      expect(e.notices.find((n) => n.msg.includes("process table"))?.msg).toContain(cause);
+    }
+  });
+
+  it("services sharing a registry (a keepOnReload reload) share one sampler: one read per interval", async () => {
+    let reads = 0;
+    const { e, s, start } = setup(async () => (reads++, []));
+    start();
+    const s2 = { ...s }; // new Services around the same registry
+    const r2 = startTask(s2, spec);
+    if (!r2.ok) throw new Error(r2.message);
+    e.clock.advance(2000);
+    await w6bFlush();
+    expect(reads).toBe(1);
+  });
+});

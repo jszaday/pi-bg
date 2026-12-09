@@ -3,6 +3,7 @@
 
 import { failure } from "../core/format.js";
 import { prune, track, type ProcEntry, type Tracked } from "../core/leftovers.js";
+import type { TaskRegistry } from "../core/registry.js";
 import type { Services } from "./runtime.js";
 import type { TimerHandle } from "../contract.js";
 
@@ -24,14 +25,16 @@ export async function scanWithin(s: Services): Promise<ProcEntry[] | null> {
     timer = s.clock.setTimeout(() => resolve(null), SCAN_TIMEOUT_MS);
   });
   let table: ProcEntry[] | null = null;
+  let cause = "the scan returned no table";
   try {
-    table = await Promise.race([procs(), timeout]);
-  } catch {
+    table = await Promise.race([procs(), timeout.then((): null => ((cause = `the read took longer than ${SCAN_TIMEOUT_MS / 1000} s`), null))]);
+  } catch (e) {
+    cause = e instanceof Error ? e.message : String(e);
     table = null;
   } finally {
     if (timer !== undefined) s.clock.clearTimeout(timer);
   }
-  if (!table) samplerFor(s)?.unavailable();
+  if (!table) samplerFor(s)?.unavailable(cause);
   return table;
 }
 
@@ -40,26 +43,27 @@ export interface LeftoverSampler {
   add(rootPid: number): Tracked;
   /** Stops tracking and returns what was seen. */
   remove(rootPid: number): Tracked;
-  /** One-time operator notice that the process table cannot be read. */
-  unavailable(): void;
+  /** One-time operator notice that the process table cannot be read, naming `cause`. */
+  unavailable(cause: string): void;
 }
 
-const samplers = new WeakMap<Services, LeftoverSampler>();
+// Keyed by the registry, not by Services: a keepOnReload reload builds a new Services around the same registry (DESIGN 17), and tasks of both instances must share one sampler.
+const samplers = new WeakMap<TaskRegistry, LeftoverSampler>();
 
 export function samplerFor(s: Services): LeftoverSampler | null {
   const procs = s.procs;
   if (!procs) return null;
-  const have = samplers.get(s);
+  const have = samplers.get(s.registry);
   if (have) return have;
   const roots = new Map<number, Tracked>();
   let timer: TimerHandle | undefined;
   let busy = false;
   let warned = false;
 
-  const unavailable = (): void => {
+  const unavailable = (cause: string): void => {
     if (warned) return;
     warned = true;
-    s.ui.notify(failure("process_scan_failed", {}), "warning");
+    s.ui.notify(failure("process_scan_failed", { cause }), "warning");
   };
   const schedule = (): void => {
     if (timer !== undefined || busy || roots.size === 0) return;
@@ -94,6 +98,6 @@ export function samplerFor(s: Services): LeftoverSampler | null {
     },
     unavailable,
   };
-  samplers.set(s, sampler);
+  samplers.set(s.registry, sampler);
   return sampler;
 }
