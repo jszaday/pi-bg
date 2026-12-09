@@ -73,6 +73,7 @@ export function startTask(s: Services, spec: TaskSpec, opts: StartOptions = {}):
   const sink = (chunk: Uint8Array, stream: "stdout" | "stderr" | "combined"): void => {
     rt.tail.push(chunk);
     rt.onOutput?.(chunk);
+    if (rt.relay) for (const r of rt.relay) r.onOutput?.(chunk);
     if (log) {
       log.write(chunk, stream);
       if (log.degraded !== null) degrade(log.degraded);

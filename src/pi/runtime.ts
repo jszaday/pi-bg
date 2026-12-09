@@ -31,6 +31,8 @@ export interface TaskRuntime {
   timers: TimerHandle[];
   /** Receives every output chunk of the task. Set by whichever instance currently owns the task (the starter, then an instance adopting it across /reload), so output reaches that instance's monitor policy and not a disposed one. */
   onOutput?: (chunk: Uint8Array) => void;
+  /** Running tasks adopted from this task's group leftovers (#46): the job still writes to this task's pipes, so each chunk is also passed to their `onOutput` (bg_monitor on the adopted task). */
+  relay?: Set<TaskRuntime>;
   /** Set by evictFinished: the output ring was released; readers answer from the log instead. The handle stays (shutdown still signals a job left in the group). */
   evicted?: true;
   /** True while the runner still delivers output after the task ended (`ProcessHandle.drained` pending, #47): a half-written last line may still complete. */
