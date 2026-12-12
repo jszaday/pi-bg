@@ -6,7 +6,7 @@ Background tasks for the [Pi coding agent](https://github.com/earendil-works/pi)
 
 ## Status
 
-Version 0.2.0, available from npm and git (see Install). Tested against Pi 1.5.1; POSIX only (Linux and macOS). All six features below are implemented and covered by unit tests and live (gated) tests against a real Pi session. Open items are tracked in [GitHub issues](https://github.com/jszaday/pi-bg/issues).
+Version 0.3.0, available from npm and git (see Install). Tested against Pi 1.5.1; POSIX only (Linux and macOS). All six features below are implemented and covered by unit tests and live (gated) tests against a real Pi session. Open items are tracked in [GitHub issues](https://github.com/jszaday/pi-bg/issues).
 
 Requirements: Pi (`pi-coding-agent`) 1.5.1, the version it is tested against; Node.js 22.19 or newer; a POSIX system (Linux or macOS).
 
@@ -30,7 +30,7 @@ pi install npm:@jszaday/pi-bg
 From git, pinned to a release tag:
 
 ```
-pi install git:github.com/jszaday/pi-bg@v0.2.0
+pi install git:github.com/jszaday/pi-bg@v0.3.0
 ```
 
 From git, latest `main`:
@@ -72,6 +72,10 @@ Ask the agent: "Start the dev server in the background, then check that it came 
 ## Events for other extensions
 
 pi-bg publishes task lifecycle events (`pi-bg:task`) and answers a running-task query (`pi-bg:query`) on Pi's shared event bus `pi.events`, so other extensions can tell whether background tasks are running. The contract is in DESIGN section 18.
+
+## Works well with
+
+[pelegate](https://pi.dev/packages/@jszaday/pi-pelegate) delegates to child agents. When both are installed, a child's running background tasks are reported to its owner and can wake it, through the contract in DESIGN section 18 (`pi-bg:task`, `pi-bg:query`, `pi-bg:wake`).
 
 ## Commands
 
