@@ -44,7 +44,8 @@ describe.skipIf(!!skip)("live bg_adopt (real pi-bg, real process)", () => {
     await l.session.prompt("go");
     await until(() => l.toolResults().some((x) => x.id === "k1"), 15_000, "bg_kill to finish");
     const results = l.toolResults();
-    expect(fullText(l, "b1")).toMatch(new RegExp(`pid ${pid}.*process group`));
+    expect(fullText(l, "b1")).toMatch(new RegExp(`pid ${pid} \\(group\\): `)); // the per-pid line carries the kind marker
+    expect(fullText(l, "b1")).toContain("group: still in the task's process group"); // and the legend explains it once
     expect(fullText(l, "b1")).toContain("bg_adopt with id bg1");
     const adopt = results.find((x) => x.id === "a1")!;
     expect(adopt.isError).toBe(false);
