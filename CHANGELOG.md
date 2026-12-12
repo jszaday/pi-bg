@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## [0.3.0] - YYYY-MM-DD
+## [0.3.0] - 2026-12-12
 
 - Internal: dependency updates (cross-spawn, ws, vitest, Pi dev dependency, setup-node action); the published package still has no runtime dependencies.
 - Compatibility: all changes since 0.2.0 are additive or fixes; nothing is breaking.
