@@ -46,7 +46,7 @@ describe.skipIf(!!skip)("live bg_adopt (real pi-bg, real process)", () => {
     const results = l.toolResults();
     expect(fullText(l, "b1")).toMatch(new RegExp(`pid ${pid} \\(group\\): `)); // the per-pid line carries the kind marker
     expect(fullText(l, "b1")).toContain("group: still in the task's process group"); // and the legend explains it once
-    expect(fullText(l, "b1")).toContain("bg_adopt with id bg1");
+    expect(fullText(l, "b1")).toContain("bg_adopt (id bg1 and the pid)");
     const adopt = results.find((x) => x.id === "a1")!;
     expect(adopt.isError).toBe(false);
     expect(adopt.text).toMatch(new RegExp(`Adopted pid ${pid} of bg1 as bg2`));
