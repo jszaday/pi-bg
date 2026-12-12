@@ -4,6 +4,7 @@
 
 ## [0.3.0] - 2026-12-12
 
+- Changed: tested against Pi 1.10.0 (the lockfile and the gated suites).
 - Internal: dependency updates (cross-spawn, ws, vitest, Pi dev dependency, setup-node action); the published package still has no runtime dependencies.
 - Compatibility: all changes since 0.2.0 are additive or fixes; nothing is breaking.
 - Changed: recurring tool texts are shorter (#52). After the session's first handoff, a `run_in_background` result is one line plus any output and the log path; only the first handoff repeats the follow-up tools and the working-directory note, and "No output yet." is gone. Notifications drop "Use bg_output with id … for more."; `bg_wait` says "Wait finished after Ns." and gives no tail for a task whose sent notification carried the same tail (it says "output in its notification"); `bg_output` names the log only when the output was cut; the `bg_monitor` result is one sentence, with its caveats in the tool description; the leftover report explains each kind once instead of on every pid, and leaves where a job's later output goes to the `bg_adopt` description.
