@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: when the user moves a command to the background with the move key, the tool result no longer names `ctrl+b`, which told the model the wrong key when `key` is set to another key (#71).
+
 ## [0.4.0] - 2026-12-16
 
 - Changed: the README is now a short overview with the same outline as pelegate's (why, quick start, using the two together, features, metrics, status). The tools, commands, shells panel, keys, configuration, limits, security and prior-art reference moved to docs/usage.md, and the development notes to CONTRIBUTING.md. The old text on pelegate was corrected: pelegate reads running tasks through `pi-bg:query` and emits `pi-bg:wake`; it does not use `pi-bg:task`.
