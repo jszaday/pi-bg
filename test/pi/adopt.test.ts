@@ -368,6 +368,95 @@ describe("leftover report text", () => {
   });
 });
 
+describe("the report says what the leftovers policy will do (#74)", () => {
+  const status = async (e: Env): Promise<string> => ((await e.h.pi.callTool("bg_status", { id: "bg1" })).content[0] as { text: string }).text;
+  const survives = /survives bg_kill and shutdown|killed at session end/;
+
+  it("stop, report delivered: not adopted means stopped at the end of the next turn, then of this turn, then it has been acted on", async () => {
+    const e = await setup([left(7), left(8, "escaped")], { policy: "stop" });
+    let text = await status(e);
+    expect(text).toContain("stops every process listed here that is not adopted, escaped ones included, when your next turn ends");
+    expect(text).toContain("bg_adopt (id bg1 and the pid)");
+    expect(text).not.toMatch(survives);
+    await e.h.pi.emit("turn_start", {});
+    text = await status(e);
+    expect(text).toContain("when this turn ends");
+    expect(text).not.toContain("next turn");
+    await e.h.pi.emit("turn_end", {});
+    text = await status(e);
+    expect(text).toContain("tried to stop those not adopted");
+    expect(text).not.toContain("bg_adopt (id");
+    expect(text).not.toMatch(survives);
+  });
+
+  it("stop, report never delivered: the status does not claim a stop, while the window is open and after it closed", async () => {
+    const e = await setup([left(7)], { policy: "stop", unreported: true });
+    let text = await status(e);
+    expect(text).toContain("a status view does not count");
+    expect(text).not.toContain("to you");
+    expect(text).toContain("within 60 s of the task ending");
+    expect(text).not.toContain("when your next turn ends");
+    e.h.clock.advance(60_000);
+    text = await status(e);
+    expect(text).toContain("has not stopped them and they may still be running");
+    expect(text).toContain("kill <pid>");
+    expect(text).not.toContain("bg_adopt (id");
+    expect(e.procs.signals).toEqual([]);
+  });
+
+  it("stop, every listed pid adopted: the status says so and never tells the agent to kill them, before and after the window and a reload", async () => {
+    const e = await setup([left(7), left(8, "escaped")], { policy: "stop" });
+    await e.adopt(7);
+    await e.adopt(8);
+    const check = async (): Promise<void> => {
+      const text = await status(e);
+      expect(text).toContain("every process listed here was adopted");
+      expect(text).not.toMatch(/kill <pid>|may still be running|tried to stop/);
+    };
+    await check();
+    await e.turn();
+    await e.turn();
+    await check();
+    await e.h.pi.emit("session_shutdown", {}); // a reload drops the windows and keeps the adopted tasks
+    await check();
+    expect(e.procs.signals).toEqual([]);
+  });
+
+  it("negative control: with one of two adopted, a closed window still says the other was acted on", async () => {
+    const e = await setup([left(7), left(8)], { policy: "stop" });
+    await e.adopt(7);
+    await e.turn();
+    await e.turn();
+    const text = await status(e);
+    expect(text).toContain("tried to stop those not adopted");
+    expect(text).not.toContain("every process listed here was adopted");
+  });
+
+  it.each(["a refused signal", "an unreadable process table"])("stop, %s: neither the status nor bg_adopt claims the process was signalled or stopped", async (why) => {
+    const e = await setup([left(7)], { policy: "stop" });
+    if (why === "a refused signal") e.h.s.signalPid = () => { throw new Error("EPERM"); };
+    else e.h.s.identify = () => "unknown";
+    await e.turn();
+    await e.turn();
+    await e.h.flush();
+    expect(e.procs.alive(7)).toBe(true);
+    const text = await status(e);
+    expect(text).toContain("tried to stop");
+    expect(text).toContain("kill -0 <pid>");
+    expect(text).not.toMatch(/has signalled|was stopped/);
+    const r = await e.adopt(7);
+    expect((r as { error: string }).error).toContain("tried to stop");
+    expect((r as { error: string }).error).toContain("kill -0 7");
+    expect((r as { error: string }).error).not.toMatch(/was stopped/);
+  });
+
+  it("negative control: under report the status keeps its text", async () => {
+    const e = await setup([left(7), left(8, "escaped")]);
+    expect(await status(e)).toContain(leftoversText([left(7), left(8, "escaped")], "bg1"));
+    expect(await status(e)).toMatch(survives);
+  });
+});
+
 describe("identity polling cost and bg_kill on an unverifiable process", () => {
   it("where reads are expensive the poll interval is long, and a signal speeds it up so bg_kill still ends promptly", async () => {
     const e = await setup([left(7)], { pollMs: 5000 });

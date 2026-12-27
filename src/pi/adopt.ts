@@ -4,7 +4,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { ExitInfo, Leftover, ProcessHandle, Task, TaskId, TaskSpec, TimerHandle } from "../contract.js";
 import { AdoptionWindows, stopLeftover, WINDOW_TIMER_MS, type StopOutcome } from "../core/adopt.js";
-import { failure, leftoversStoppedText } from "../core/format.js";
+import { failure, leftoversStoppedText, type LeftoverFate } from "../core/format.js";
 import type { TaskRegistry } from "../core/registry.js";
 import { createTailBuffer } from "../core/tail.js";
 import { evictFinished, type Services, type TaskRuntime } from "./runtime.js";
@@ -91,6 +91,26 @@ async function stopUnclaimed(s: Services, taskId: TaskId, unclaimed: Leftover[])
 /** The leftover report of `taskId` was put in front of the agent (built into a foreground result or a notification). */
 export function reportDelivered(s: Services, taskId: TaskId): void {
   shared.get(s.registry)?.windows.markReported(taskId);
+}
+
+/**
+ * What the report of `taskId`'s leftovers must say under `stop` (#74), for a command result, a notification being sent or a bg_status.
+ * Undefined under `report`, and where processes cannot be identified (no windows, so nothing is ever stopped).
+ */
+export function leftoverFate(s: Services, taskId: TaskId, via: "result" | "notification" | "status"): LeftoverFate | undefined {
+  if (s.config().leftovers !== "stop" || !s.identify) return undefined;
+  const state = shared.get(s.registry);
+  // Read from the registry, not the window: a reload drops the windows and keeps the adopted tasks.
+  const adopted = new Set(s.registry.list().filter((t) => t.spec.adopted?.from === taskId).map((t) => t.pid));
+  if (s.registry.get(taskId)?.leftovers?.every((l) => adopted.has(l.pid))) return "adopted";
+  const w = state?.windows.status(taskId);
+  if (!w || w.closed) {
+    const taken = s.registry.get(taskId)?.leftovers?.some((l) => state?.stopTaken.has(`${taskId}:${l.pid}`));
+    return taken ? "stopped" : "kept";
+  }
+  if (w.reported) return via === "status" && w.armed ? "this_turn" : "next_turn";
+  // Unreported: a result or notification being written is what will report it.
+  return via === "status" ? "unlisted" : via === "notification" ? "on_delivery" : "next_turn";
 }
 
 /** Turn boundaries close windows; shutdown drops them (every adopted task is stopped by the normal shutdown path, and unadopted leftovers are not touched then). */

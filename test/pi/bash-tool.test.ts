@@ -386,6 +386,18 @@ describe("bash tool: leftovers of a foreground command (#40)", () => {
     expect(windowsFor(env.s).isReported("bg1")).toBe(true); // the pid was in the result: a stop policy may act after the agent's next turn (#46)
   });
 
+  it("under leftovers stop the result says the process is stopped unless adopted, not that it survives (#74)", async () => {
+    const { env, call } = withProcs(async () => [groupMember(10_000)]);
+    env.s.config().leftovers = "stop";
+    env.runner.script([{ at: 0, chunk: "hi\n" }, { at: 10, exit: EXIT0 }]);
+    const p = call({ command: "sleep 300 & echo hi" });
+    await w6bFlush();
+    env.clock.advance(10);
+    const out = text((await p) as never);
+    expect(out).toContain("when your next turn ends");
+    expect(out).not.toContain("killed at session end");
+  });
+
   it("a report that arrives after the 250 ms bound was not shown to the agent: the window stays unreported", async () => {
     let release!: (t: unknown[]) => void;
     const { env, call } = withProcs(() => new Promise((r) => (release = r as never)));

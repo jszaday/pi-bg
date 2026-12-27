@@ -1,18 +1,18 @@
 // Notification delivery glue (DESIGN section 9): the sendMessage sink and the ack/loss wiring (S5).
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { MonitorSink, NotificationSink } from "../contract.js";
-import { monitorText, notificationText } from "../core/format.js";
+import { monitorText, notificationText, type LeftoverFate } from "../core/format.js";
 import type { NotificationPolicy } from "../core/notify-policy.js";
 import { MONITOR_TYPE, NOTIFICATION_TYPE, type MonitorDetails, type NotificationDetails } from "./runtime.js";
 
-/** `onError` receives a failed send (for example a stale `pi` after reload); the policy has already marked the task sent. */
-export function createNotificationSink(pi: ExtensionAPI, onError?: (e: unknown) => void): NotificationSink {
+/** `onError` receives a failed send (for example a stale `pi` after reload); the policy has already marked the task sent. `fateOf` words the leftover report under `stop` (#74). */
+export function createNotificationSink(pi: ExtensionAPI, onError?: (e: unknown) => void, fateOf?: (taskId: string) => LeftoverFate | undefined): NotificationSink {
   return {
     send(batch, opts) {
       const details: NotificationDetails = { taskIds: batch.items.map((i) => i.task.id), batch };
       try {
         pi.sendMessage(
-          { customType: NOTIFICATION_TYPE, content: notificationText(batch), display: true, details },
+          { customType: NOTIFICATION_TYPE, content: notificationText(batch, fateOf), display: true, details },
           // S5: nextTurn never wakes an idle agent, so triggerTurn is not passed for it.
           { deliverAs: opts.deliverAs, triggerTurn: opts.deliverAs === "nextTurn" ? false : opts.triggerTurn },
         );

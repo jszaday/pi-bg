@@ -2,7 +2,7 @@
 // so command replies never enter the model context or the saved session.
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { TaskId } from "../contract.js";
-import { bgCommandText, failure, killText, summaryText, type KillResult } from "../core/format.js";
+import { bgCommandText, failure, killText, summaryText, type KillResult, type LeftoverFate } from "../core/format.js";
 import type { TaskRegistry } from "../core/registry.js";
 import { notifyUser } from "./ui.js";
 
@@ -19,6 +19,8 @@ export function registerBgCommand(
     setSession: (k: "timeout" | "notify", v: string) => string;
     /** Last lines of a task's output (the runtime tail, owned by W6). */
     tailOf?: (id: TaskId) => string[] | Promise<string[]>;
+    /** What the `stop` policy will do to a task's leftovers, for `/bg tail` (#74). */
+    leftoverFate?: (id: TaskId) => LeftoverFate | undefined;
     /** Opens the shells panel (TUI only); `/bg` without arguments uses it when present. */
     openPanel?: (ctx: ExtensionCommandContext) => void;
   },
@@ -65,7 +67,7 @@ export function registerBgCommand(
           const err = badId(arg);
           if (err !== undefined) return say(err, "error");
           const task = registry.get(arg)!;
-          say(`${bgCommandText("tail", { id: arg })}\n${summaryText([registry.summarize(task)], (await deps.tailOf?.(arg)) ?? [])}`);
+          say(`${bgCommandText("tail", { id: arg })}\n${summaryText([registry.summarize(task)], (await deps.tailOf?.(arg)) ?? [], undefined, deps.leftoverFate?.(arg))}`);
           return;
         }
         case "kill": {

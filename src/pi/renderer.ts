@@ -23,7 +23,11 @@ export function registerNotificationRenderer(pi: ExtensionAPI): void {
       return new Text(content, 1, 0);
     }
     const batch = message.details.batch;
-    if (options.expanded) return new Text(notificationText(batch), 1, 0);
+    // A leftover report is shown as sent, not rebuilt: its wording depends on the policy and the window at that time (#74).
+    if (options.expanded) {
+      const sent = typeof message.content === "string" ? message.content : message.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+      return new Text(batch.items.some((i) => i.task.leftovers?.length) ? sent : notificationText(batch), 1, 0);
+    }
     const lines = batch.items.map((item) => theme.fg(isErrorOutcome(item.task) ? "error" : "success", oneLine(item)));
     if (batch.redelivery) lines.unshift(theme.fg("muted", REDELIVERY_LABEL));
     return new Text(lines.join("\n"), 1, 0);

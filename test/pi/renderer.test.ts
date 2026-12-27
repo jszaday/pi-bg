@@ -63,6 +63,14 @@ describe("notification renderer", () => {
     for (const line of notificationText(many).split("\n")) expect(out).toContain(line.trimEnd());
   });
 
+  it("expanded shows a leftover report as it was sent, not rebuilt under another policy (#74)", () => {
+    const left = { pid: 7, start: "s", pgid: 1, kind: "group" as const, command: "sleep 9" };
+    const batch: NotificationBatch = { items: [{ task: summary({ leftovers: [left] }), tail: [] }], redelivery: false };
+    const out = setup().text({ content: notificationText(batch, () => "next_turn"), details: details(batch) }, true);
+    expect(out).toContain("leftovers is stop");
+    expect(out).not.toContain("killed at session end");
+  });
+
   it("falls back to message content when details are missing or malformed", () => {
     const { text } = setup();
     expect(text({ content: "plain content" })).toContain("plain content");

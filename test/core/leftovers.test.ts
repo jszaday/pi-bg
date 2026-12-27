@@ -97,6 +97,22 @@ describe("report text", () => {
     expect(leftoversText(undefined)).toBe("");
     expect(leftoversText([])).toBe("");
   });
+  it("under stop names a next step that also works without bg_adopt, and claims no survival (#74)", () => {
+    const fresh = leftoversText(l, "bg1", "next_turn");
+    expect(fresh).toContain("escaped ones included, when your next turn ends");
+    expect(fresh).toContain("call bg_adopt (id bg1 and the pid) before then");
+    expect(fresh).toContain("Without that tool, start it again after that with bash run_in_background true, without & or setsid");
+    expect(fresh).not.toMatch(/survives|session end/);
+    expect(leftoversText([l[0]!], "bg1", "next_turn")).not.toContain("escaped");
+    expect(leftoversText(l, "bg1", "unlisted")).toContain("without that tool");
+  });
+
+  it("when bg_adopt can no longer be used, says how to manage the process as a task instead (#74)", () => {
+    for (const fate of ["on_delivery", "kept"] as const) {
+      expect(leftoversText(l, "bg1", fate)).toContain("stop it with kill <pid> and start it again with bash run_in_background true");
+    }
+    expect(leftoversText(l, "bg1", "next_turn")).not.toContain("kill <pid>");
+  });
   const base = { id: "bg1", command: "c", state: "exited" as const, startedAt: "", runtimeS: 1, totalBytes: 0, notify: "done" as const, notified: false, logDegraded: false };
   it("appears in notification, detail and list views only when present", () => {
     expect(notificationText({ redelivery: false, items: [{ task: { ...base, leftovers: l }, tail: [] }] })).toContain("outlived the task");
