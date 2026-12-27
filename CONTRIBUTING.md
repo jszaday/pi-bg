@@ -4,6 +4,10 @@ pi-bg is maintained by one person, so review is best-effort. The design of recor
 
 Everyone taking part in this project, in issues, pull requests and discussions, is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
+## Claiming an issue
+
+An issue with an assignee is being worked on. One with no assignee and no claim in a comment is free. Comment to claim it before you start, and a maintainer will assign it to you. If you can't finish, say so there, so that someone else can take it. Maintainers assign an issue to themselves before they start on it.
+
 ## Before you open a pull request
 
 - **Small and focused.** One logical change per pull request, and each commit builds and passes the checks on its own. Send groundwork (a refactor, a new interface) first.
@@ -20,6 +24,8 @@ npm ci
 npm run check
 ```
 
+Development is supported on Linux and macOS, not on Windows. If a check cannot run on your machine, say so in the pull request and use its CI result. CI on a first contribution waits for a maintainer's approval.
+
 `npm run check` runs the typecheck and the unit tests. Tests use Vitest and live under `test/`: `core/` for pure logic, `adapters/` for process and log adapters, `tools/` for schemas, `fakes/` for the shared test kit, and `arch.test.ts` for module-boundary checks. Tests that need a real Pi are skipped by default (`npm run test:gated` runs them). A skipped test is not a pass: say in the pull request what skipped and why.
 
 The gated suite runs the extension against a real Pi session (in-process faux provider, plus the real `pi` CLI in tmux for `test/gated/key`). CI runs the faux-provider part on every push and pull request in the non-required `gated` job, and the full suite weekly in `gated.yml`. Run it locally with `npm run test:gated` (needs `pgrep`, and tmux plus a `pi` on `PATH` or `PI_BIN` for the key test).
@@ -32,7 +38,7 @@ Report security problems privately, not in an issue: see [SECURITY.md](SECURITY.
 
 ## AI-assisted contributions
 
-Contributions prepared with AI assistance are held to the same bar, because review checks the change, not how it was produced. You are accountable for every line you submit and should understand it well enough to defend it.
+Contributions prepared with AI assistance are held to the same bar, because review checks the change, not how it was produced. You are accountable for every line you submit and should understand it well enough to defend it. Point your agent at [AGENTS.md](AGENTS.md).
 
 ## Merging external PRs (maintainers)
 
