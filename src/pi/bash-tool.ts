@@ -9,7 +9,7 @@ import type { HandoffReason, TaskId, TaskSpec } from "../contract.js";
 import { BASH_GUIDELINES, failure, leftoversText } from "../core/format.js";
 import { effectiveBgTimeoutMs, effectiveNotifyLevel } from "../core/timeout-policy.js";
 import { BashParams, type BashArgs } from "../tools/schemas.js";
-import { reportDelivered } from "./adopt.js";
+import { leftoverFate, reportDelivered } from "./adopt.js";
 import { bashRenderResult } from "./bash-render.js";
 import { toBashHandoffResult } from "./results.js";
 import type { Services } from "./runtime.js";
@@ -170,7 +170,7 @@ export function registerBashTool(
     s.clock.clearTimeout(timer);
     const extra = timedOut
       ? `The scan for processes left running by this command did not finish in time; bg_status with id ${scan.id} shows them if there are any.`
-      : leftoversText(s.registry.get(scan.id)?.leftovers, scan.id);
+      : leftoversText(s.registry.get(scan.id)?.leftovers, scan.id, leftoverFate(s, scan.id, "result"));
     if (!extra) return result;
     if (!timedOut) reportDelivered(s, scan.id); // the pid is in front of the agent now (#46): the adoption window ends with its next turn
     const content = [...result.content];

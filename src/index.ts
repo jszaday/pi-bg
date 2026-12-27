@@ -17,7 +17,7 @@ import { registerBashTool } from "./pi/bash-tool.js";
 import { commandTail, registerBgTools } from "./pi/bg-tools.js";
 import { registerBgCommand } from "./pi/command.js";
 import { registerFlags, setSessionOverride } from "./pi/config-load.js";
-import { installAdoptionHooks, reportDelivered } from "./pi/adopt.js";
+import { installAdoptionHooks, leftoverFate, reportDelivered } from "./pi/adopt.js";
 import { installInputHandler } from "./pi/input-handler.js";
 import { installMoveKey } from "./pi/input.js";
 import { createShellsPanel } from "./pi/shells-panel.js";
@@ -102,7 +102,11 @@ export default function piBg(pi: ExtensionAPI): void {
     clock,
     config: notifyConfig,
     registry,
-    sink: createNotificationSink(pi, (e) => s.ui.notify(failure("notify_failed", { error: (e as Error).message }), "warning")),
+    sink: createNotificationSink(
+      pi,
+      (e) => s.ui.notify(failure("notify_failed", { error: (e as Error).message }), "warning"),
+      (id) => leftoverFate(s, id, "notification"),
+    ),
     summarize: (t) => {
       const tail = tailOf(t.id, NOTIFICATION_TAIL_LINES);
       return { task: registry.summarize(t, tail), tail };
@@ -175,6 +179,7 @@ export default function piBg(pi: ExtensionAPI): void {
     move: () => bash.handoffAllMovable("user"),
     setSession: (k, v) => setSessionOverride(s, k, v),
     tailOf: (id) => commandTail(s, registry.get(id)!, config.output.tailLines),
+    leftoverFate: (id) => leftoverFate(s, id, "status"),
     openPanel: (ctx) => shells.open(ctx),
   });
   registerNotificationRenderer(pi);

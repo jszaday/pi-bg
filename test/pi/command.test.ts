@@ -73,6 +73,16 @@ describe("/bg", () => {
     expect(t.tailOf).toHaveBeenCalledWith("bg1");
   });
 
+  it("tail words a leftover report by the fate it is given under leftovers stop (#74)", async () => {
+    const s = w7Setup();
+    registerBgCommand(s.pi.asExtensionAPI(), { registry: s.registry, kill: vi.fn(), move: () => [], setSession: () => "", leftoverFate: () => "unlisted" });
+    s.registry.create(w7Spec({ startInBackground: true }));
+    s.registry.dispatch("bg1", { type: "exit", code: 0, signal: null, at: s.clock.now() });
+    s.registry.dispatch("bg1", { type: "leftovers", leftovers: [{ pid: 7, start: "s", pgid: 1, kind: "group", command: "sleep 9" }] });
+    await (s.pi.commands.get("bg") as Cmd).handler("tail bg1", w7Ctx(s.pi, "tui"));
+    expect(s.pi.ui.notices.at(-1)!.msg).toContain("leftovers is stop");
+  });
+
   it("tail awaits an asynchronous tail source (log fallback for evicted tasks, #26)", async () => {
     const t = setup();
     t.registry.create(w7Spec({ startInBackground: true }));

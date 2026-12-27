@@ -124,19 +124,52 @@ function exitText(t: TaskSummary): string {
 }
 
 /**
- * Report of processes that outlived a task (issue #40); empty string when there are none. With the task's `id` the action also names bg_adopt (issue #46),
- * which works until the end of the agent's next turn after the report.
+ * What the `stop` policy will do to a task's unadopted leftovers, as seen when the report is written; undefined under `report`.
+ * `next_turn`, `this_turn`: the adoption window closes then. `on_delivery`: a notification, which may reach the agent after the window closed.
+ * `unlisted`: no result or notification has listed them yet (bg_status does not count), so nothing is stopped. `stopped`, `kept`: the window is gone.
+ * `adopted`: every listed process is a task of its own now.
  */
-export function leftoversText(list: Leftover[] | undefined, id?: TaskId): string {
+export type LeftoverFate = "next_turn" | "this_turn" | "on_delivery" | "unlisted" | "stopped" | "kept" | "adopted";
+
+function stopAction(fate: LeftoverFate, id: TaskId, escaped: boolean): string {
+  const restart = "start it again with bash run_in_background true, without & or setsid";
+  const instead = `To manage one as a task, stop it with kill <pid> and ${restart}.`;
+  switch (fate) {
+    case "next_turn":
+    case "this_turn":
+    case "on_delivery": {
+      const when = fate === "this_turn" ? "this turn" : "your next turn";
+      const which = `every process listed here that is not adopted${escaped ? ", escaped ones included," : ""}`;
+      const late = fate === "on_delivery" ? ` If this notification reached you more than 60 s after the task ended, nothing is stopped, they may still be running and bg_adopt no longer works. ${instead}` : "";
+      return `leftovers is stop, so pi-bg stops ${which} when ${when} ends. To keep one, call bg_adopt (id ${id} and the pid) before then. Without that tool, start it again after that with bash run_in_background true, without & or setsid. Do not report the others as still running.${late}`;
+    }
+    case "unlisted":
+      return `leftovers is stop, but pi-bg stops only processes that a command result or notification has listed to the agent, and a status view does not count. None has listed these, so they are not stopped unless one does: keep one with bg_adopt (id ${id} and the pid) within 60 s of the task ending (without that tool, stop it and ${restart}), or stop those not adopted with kill <pid> if unwanted.`;
+    case "kept":
+      return `leftovers is stop, but the adoption window closed before any result or notification listed these to the agent (or a reload dropped it), so pi-bg has not stopped them and they may still be running. They can no longer be adopted: stop those not adopted with kill <pid> if unwanted. ${instead}`;
+    case "stopped":
+      return `leftovers is stop: the adoption window has closed and pi-bg has tried to stop those not adopted (it warns the operator where it could not). Check with kill -0 <pid> before you report one as gone or ${restart}.`;
+    case "adopted":
+      return "leftovers is stop: every process listed here was adopted, so pi-bg does not stop it when a turn ends. Manage each through its own task id with bg_status and bg_kill.";
+  }
+}
+
+/**
+ * Report of processes that outlived a task (issue #40); empty string when there are none. With the task's `id` the action also names bg_adopt (issue #46),
+ * which works until the end of the agent's next turn after the report. `fate` is given under the `stop` policy and replaces what `report` would do (#74).
+ */
+export function leftoversText(list: Leftover[] | undefined, id?: TaskId, fate?: LeftoverFate): string {
   if (!list || list.length === 0) return "";
   const lines = list.map((l) => `  pid ${l.pid} (${l.kind}): ${truncate(l.command, 80)}`);
   // One legend per kind present instead of the explanation on every pid (#52).
   const legend = [
-    list.some((l) => l.kind === "group") ? "group: still in the task's process group, killed at session end" : "",
-    list.some((l) => l.kind === "escaped") ? "escaped: left the process group, survives bg_kill and shutdown" : "",
+    list.some((l) => l.kind === "group") ? `group: still in the task's process group${fate ? "" : ", killed at session end"}` : "",
+    list.some((l) => l.kind === "escaped") ? `escaped: left the process group${fate ? "" : ", survives bg_kill and shutdown"}` : "",
   ].filter((x) => x !== "").join("; ");
+  const head = `${list.length} process(es) outlived the task (${legend}):\n${lines.join("\n")}\nAction: `;
+  if (fate) return head + stopAction(fate, id!, list.some((l) => l.kind === "escaped"));
   const adopt = id === undefined ? "" : `adopt one as a background task with bg_adopt (id ${id} and the pid) until the end of your next turn, or `;
-  return `${list.length} process(es) outlived the task (${legend}):\n${lines.join("\n")}\nAction: ${adopt}stop them with kill <pid> if unwanted.`;
+  return `${head}${adopt}stop them with kill <pid> if unwanted.`;
 }
 
 /** Operator notice after the `stop` policy ended unadopted leftovers (issue #46). */
@@ -283,7 +316,7 @@ function pageNote(shown: number, page: StatusPage): string {
   return notes.join(" ");
 }
 
-export function summaryText(list: TaskSummary[], detailTail?: string[], page?: StatusPage): string {
+export function summaryText(list: TaskSummary[], detailTail?: string[], page?: StatusPage, fate?: LeftoverFate): string {
   if (list.length === 0) {
     const none = page && page.total > 0 ? `No tasks at offset ${page.offset}.` : page && page.hiddenFinished > 0 ? "No background task is running." : "No background tasks in this session. Start one with bash and run_in_background true.";
     const note = page ? pageNote(0, page) : "";
@@ -299,7 +332,7 @@ export function summaryText(list: TaskSummary[], detailTail?: string[], page?: S
     if (t.pid !== undefined) head.push(`pid ${t.pid}.`);
     if (t.logPath) head.push(`Log: ${t.logPath}.`);
     if (t.logDegraded) head.push("Log writing failed; the output below is the in-memory tail only.");
-    if (t.leftovers) head.push(leftoversText(t.leftovers, t.id));
+    if (t.leftovers) head.push(leftoversText(t.leftovers, t.id, fate));
     if (t.adopted) head.push(adoptedNote(t));
     const body = detailTail.length > 0 ? detailTail.join("\n") : "No output yet.";
     return `${head.join("\n")}\n${body}`;
@@ -408,7 +441,7 @@ function outcomeText(t: TaskSummary): string {
   return exitText(t);
 }
 
-export function notificationText(b: NotificationBatch): string {
+export function notificationText(b: NotificationBatch, fateOf?: (id: TaskId) => LeftoverFate | undefined): string {
   const head = b.redelivery
     ? "Background task notification (sent again because the previous delivery was interrupted):"
     : "Background task notification:";
@@ -418,7 +451,7 @@ export function notificationText(b: NotificationBatch): string {
     const line = `${name} ${outcomeText(t)} after ${formatRuntime(t.runtimeS)}.`;
     const tail = item.tail.length > 0 ? item.tail.map((l) => `    ${l}`).join("\n") : "    (no output)";
     const log = t.logPath ? `\nLog: ${t.logPath}.` : "";
-    const left = leftoversText(t.leftovers, t.id);
+    const left = leftoversText(t.leftovers, t.id, fateOf?.(t.id));
     return `${line}\n${tail}${left ? `\n${left}` : ""}${log}`;
   });
   return [head, ...blocks].join("\n");
@@ -476,11 +509,11 @@ export function failure(code: FailureCode, ctx: Record<string, string | number>)
       const how = v(ctx, "how");
       const state =
         how === "stopped"
-          ? "The leftovers setting is stop and the report had reached the agent, so the process was stopped."
+          ? "The leftovers setting is stop and the report had reached the agent, so pi-bg tried to stop the process (it warns the operator where it could not)."
           : how === "unshown"
             ? "The leftovers setting is stop, but the report had not reached the agent when the window closed, so nothing was stopped and the process may still be running."
             : "It was left running (leftovers is report).";
-      return `The adoption window for pid ${v(ctx, "pid")} of ${v(ctx, "id")} has closed (it lasts until the end of the agent's next turn after the report, or 60 s when the report did not reach the agent). ${state} Action: ${how === "stopped" ? "start the command again and adopt it sooner, or set leftovers to report" : "stop it with kill <pid>, or start it again as a background task"}.`;
+      return `The adoption window for pid ${v(ctx, "pid")} of ${v(ctx, "id")} has closed (it lasts until the end of the agent's next turn after the report, or 60 s when the report did not reach the agent). ${state} Action: ${how === "stopped" ? `check with kill -0 ${v(ctx, "pid")}; once it is gone, start the command again and adopt it sooner, or set leftovers to report` : "stop it with kill <pid>, or start it again as a background task"}.`;
     }
     case "adopt_gone":
       return `pid ${v(ctx, "pid")} of ${v(ctx, "id")} has already exited, so there is nothing to adopt. Action: none needed; bg_status with id ${v(ctx, "id")} shows the task.`;

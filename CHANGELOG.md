@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: with `leftovers` set to `stop`, the leftover report no longer says that processes survive or live until session end; it says they are stopped unless adopted, or that nothing was stopped because the report was not delivered in time (#74).
 - Fixed: when the user moves a command to the background with the move key, the tool result no longer names `ctrl+b`, which told the model the wrong key when `key` is set to another key (#71).
 
 ## [0.4.0] - 2026-12-16

@@ -13,6 +13,7 @@ import { MONITOR_TYPE, NOTIFICATION_TYPE } from "../../src/pi/runtime.js";
 import { startTask } from "../../src/pi/start-task.js";
 import { FakePi } from "../fakes/index.js";
 import { w6bEnv, w6bFlush } from "./w6b-helpers.js";
+import { w7Ctx } from "./w7-helpers.js";
 import { w8Ctx } from "./w8-helpers.js";
 
 const spec: TaskSpec = { command: "srv", cwd: "/tmp", hardTimeoutMs: null, bgTimeoutMs: null, notify: "done", startInBackground: true };
@@ -57,6 +58,36 @@ describe("bg_monitor on a task adopted across /reload", () => {
     expect(x.types()).toEqual([MONITOR_TYPE]);
     expect(x.monitorText()).toContain("ready");
     expect(x.monitorText()).not.toContain("early");
+  });
+});
+
+describe("leftover report of a task-end notification under PI_BG_LEFTOVERS=stop (#74, real composition root)", () => {
+  afterEach(() => void delete process.env.PI_BG_LEFTOVERS);
+
+  it.each([
+    ["stop", /stops every process listed here that is not adopted[^.]*when your next turn ends.*more than 60 s after the task ended/s, /killed at session end/],
+    ["report", /killed at session end/, /leftovers is stop/],
+  ])("policy %s: the message says what will happen", async (policy, says, never) => {
+    process.env.PI_BG_LEFTOVERS = policy;
+    writeFileSync(join(root, "agent", "pi-bg.json"), JSON.stringify({ notify: { batchMs: 100 } })); // the scan lands before the notification is built
+    const old = w6bEnv();
+    old.s.procs = async () => [{ pid: 10_001, ppid: 1, pgid: 10_000, sid: 10_000, stat: "S", start: "s1", args: "sleep 300" }];
+    old.s.identify = () => "same";
+    old.runner.script([{ at: 10, exit: { code: 0, signal: null } }]);
+    expect(startTask(old.s, spec).ok).toBe(true);
+    keepForReload({ registry: old.s.registry, runtime: old.s.runtime, reseed: () => {}, release: () => {} });
+    const pi = new FakePi();
+    piBg(pi.asExtensionAPI());
+    await pi.emit("session_start", { type: "session_start", reason: "reload" }, w8Ctx(pi, { isProjectTrusted: () => false }));
+    old.clock.advance(10);
+    await w6bFlush();
+    vi.advanceTimersByTime(100);
+    const content = (pi.messages[0]!.msg as { content: string }).content;
+    expect(content).toMatch(says);
+    expect(content).not.toMatch(never);
+    // /bg tail is wired to the same policy; the message was never acked here, so it says nothing is stopped
+    await (pi.commands.get("bg") as { handler(a: string, c: unknown): Promise<void> }).handler("tail bg1", w7Ctx(pi, "tui"));
+    expect(pi.ui.notices.at(-1)!.msg).toMatch(policy === "stop" ? /a status view does not count/ : /killed at session end/);
   });
 });
 

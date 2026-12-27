@@ -6,7 +6,7 @@ import { grepLines, normalizeForDisplay } from "../core/tail.js";
 import { compareForDisplay, isTerminal } from "../core/task.js";
 import { SCHEMAS, type BgAdoptArgs, type BgKillArgs, type BgMonitorArgs, type BgOutputArgs, type BgStatusArgs, type BgWaitArgs, type BgWriteArgs } from "../tools/schemas.js";
 import { killTasks } from "./kill.js";
-import { adoptLeftover } from "./adopt.js";
+import { adoptLeftover, leftoverFate } from "./adopt.js";
 import { toAdoptResult, toKillResult, toMonitorResult, toOutputResult, toStatusResult, toWaitResult, toWriteResult } from "./results.js";
 import type { Services, TaskRuntime } from "./runtime.js";
 
@@ -108,7 +108,7 @@ async function status(s: Services, p: BgStatusArgs, ctx: ExtensionContext): Prom
     sawTerminal(s, [t]);
     const n = p.tail_lines ?? DEFAULT_STATUS_TAIL;
     const tail = await tailOf(s, t, n);
-    return toStatusResult([s.registry.summarize(t, tail)], tail);
+    return toStatusResult([s.registry.summarize(t, tail)], tail, undefined, leftoverFate(s, t.id, "status"));
   }
   const all = s.registry.list();
   const listed = all.filter((t) => p.include_finished === true || !isTerminal(t));

@@ -78,6 +78,12 @@ export class AdoptionWindows {
     return this.windows.get(taskId)?.reported ?? false;
   }
 
+  /** Where the task's window stands; undefined when there is none. `armed`: a turn started after the report, so the window closes when that turn ends. */
+  status(taskId: TaskId): { reported: boolean; closed: boolean; armed: boolean } | undefined {
+    const w = this.windows.get(taskId);
+    return w && { reported: w.reported, closed: w.closed, armed: w.armed };
+  }
+
   /** A turn began: windows opened before it now end with it. */
   turnStart(): void {
     for (const w of this.windows.values()) w.armed = true;
